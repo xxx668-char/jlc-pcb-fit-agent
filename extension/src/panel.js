@@ -11,11 +11,14 @@ const state = {
   oldBoards: [],
   newBoards: [],
   stlFile: null,
-  extraHoles: [],
+  holeRules: [],
   output: null,
   markers: [],
+  focusPoint: null,
   viewBox: { x: -10, y: -10, w: 20, h: 20 },
   fitBox: { x: -10, y: -10, w: 20, h: 20 },
+  dragging: false,
+  dragStart: null,
 };
 
 function toast(msg) {
@@ -23,7 +26,14 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.add('hidden'), 3000);
+  toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
 }
 
 function parseNums(text) {
@@ -34,8 +44,29 @@ function parseNums(text) {
     .map(Number);
 }
 
+// Tabs
+document.querySelectorAll('.ext-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.ext-tab').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.ext-pane').forEach((p) => p.classList.remove('active'));
+    btn.classList.add('active');
+    $(`tab-${btn.dataset.tab}`).classList.add('active');
+    $('btnCopyJson').classList.toggle('hidden', btn.dataset.tab !== 'raw' || !state.output);
+  });
+});
+
+$('btnCopyJson').addEventListener('click', async () => {
+  if (!state.output) return;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(state.output.result, null, 2));
+    toast('已复制 JSON 验收证据到剪贴板');
+  } catch {
+    toast('复制失败，请手动在下方全选复制');
+  }
+});
+
 function bindBoardSelector(selectEl, boards) {
-  selectEl.innerHTML = boards.map((b, i) => `<option value="${i}">${b.label}${b.member ? ` (${b.member})` : ''}</option>`).join('');
+  selectEl.innerHTML = boards.map((b, i) => `<option value="${i}">${escapeHtml(b.label)}${b.member ? ` (${escapeHtml(b.member)})` : ''}</option>`).join('');
   selectEl.classList.toggle('hidden', boards.length <= 1);
 }
 
@@ -85,8 +116,103 @@ $('lockNets').addEventListener('change', () => {
   $('pinsWrap').classList.toggle('hidden', !$('lockNets').checked);
 });
 
+// Visual Circular Hole Rules Editor
+function renderHoleRules() {
+  $('holeRuleCount').textContent = String(state.holeRules.length);
+  const box = $('holeRulesContainer');
+  if (!state.holeRules.length) {
+    box.innerHTML = '<div class="file-meta">暂无圆孔规则（点击右上角「+ 添加圆孔规则」或导入规则 JSON）</div>';
+    return;
+  }
+  box.innerHTML = '';
+  state.holeRules.forEach((rule, idx) => {
+    const card = document.createElement('div');
+    card.className = 'hole-rule-card';
+    const isCase = rule.reference === 'case';
+    const isCount = rule.reference === 'count';
+    card.innerHTML = `
+      <div class="hole-rule-top">
+        <input data-field="name" type="text" value="${escapeHtml(rule.name || `安装孔组 ${idx + 1}`)}" placeholder="规则名称" />
+        <button type="button" class="del-btn">删除</button>
+      </div>
+      <div class="grid-2">
+        <label><span>对位基准</span>
+          <select data-field="reference" class="select">
+            <option value="baseline"${rule.reference === 'baseline' ? ' selected' : ''}>旧板孔位 (baseline)</option>
+            <option value="case"${isCase ? ' selected' : ''}>外壳圆孔 (case)</option>
+            <option value="count"${isCount ? ' selected' : ''}>仅核对孔数 (count)</option>
+          </select>
+        </label>
+        <label><span>期望孔数</span><input data-field="count" type="number" min="1" step="1" value="${rule.count ?? 4}" /></label>
+      </div>
+      <div class="grid-3">
+        <label><span>PCB 孔径(mm)</span><input data-field="pcb_diameter_mm" type="number" step="0.05" value="${rule.pcb_diameter_mm ?? 3.0}" /></label>
+        <label><span>孔径容差</span><input data-field="diameter_tolerance_mm" type="number" step="0.01" value="${rule.diameter_tolerance_mm ?? 0.1}" /></label>
+        <label class="${isCount ? 'hidden' : ''}"><span>孔位容差</span><input data-field="position_tolerance_mm" type="number" step="0.01" value="${rule.position_tolerance_mm ?? 0.15}" /></label>
+      </div>
+      <div class="grid-2 ${isCase ? '' : 'hidden'}">
+        <label><span>外壳孔径(mm)</span><input data-field="case_diameter_mm" type="number" step="0.05" value="${rule.case_diameter_mm ?? 3.0}" /></label>
+        <label><span>外壳切片 Z(mm)</span><input data-field="slice_z_mm" type="number" step="0.1" value="${rule.slice_z_mm ?? 0}" /></label>
+      </div>
+    `;
+    card.querySelector('.del-btn').addEventListener('click', () => {
+      state.holeRules.splice(idx, 1);
+      renderHoleRules();
+    });
+    card.querySelectorAll('[data-field]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const key = el.dataset.field;
+        if (key === 'name' || key === 'reference') {
+          rule[key] = el.value;
+          if (key === 'reference') {
+            if (rule.reference === 'case') {
+              rule.case_diameter_mm ??= rule.pcb_diameter_mm ?? 3.0;
+              rule.slice_z_mm ??= 0;
+            }
+            if (rule.reference !== 'count') rule.position_tolerance_mm ??= 0.15;
+            renderHoleRules();
+          }
+        } else {
+          rule[key] = Number(el.value);
+        }
+      });
+    });
+    box.appendChild(card);
+  });
+}
+
+$('btnAddHoleRule').addEventListener('click', () => {
+  state.holeRules.push({
+    name: `安装孔组 ${state.holeRules.length + 1}`,
+    reference: 'baseline',
+    count: 4,
+    pcb_diameter_mm: 3.0,
+    diameter_tolerance_mm: 0.1,
+    position_tolerance_mm: 0.15,
+  });
+  renderHoleRules();
+});
+
+renderHoleRules();
+
 function collectRules() {
   const origin = $('pcbOrigin').value;
+  const holes = state.holeRules.map((r) => {
+    const out = {
+      name: r.name,
+      reference: r.reference,
+      count: Number(r.count),
+      pcb_diameter_mm: Number(r.pcb_diameter_mm),
+      diameter_tolerance_mm: Number(r.diameter_tolerance_mm),
+    };
+    if (r.reference !== 'count') out.position_tolerance_mm = Number(r.position_tolerance_mm ?? 0.15);
+    if (r.reference === 'case') {
+      out.case_diameter_mm = Number(r.case_diameter_mm ?? r.pcb_diameter_mm);
+      out.slice_z_mm = Number(r.slice_z_mm ?? 0);
+    }
+    return out;
+  });
+
   const rules = {
     outline_join_tolerance_mm: Number($('joinTol').value),
     placement: {
@@ -100,7 +226,7 @@ function collectRules() {
       probe_mm: parseNums($('probeXY').value),
       min_clearance_mm: Number($('minClearance').value),
     },
-    holes: state.extraHoles,
+    holes,
     lock_professional_pad_nets: $('lockNets').checked,
   };
   if (origin === 'datum_points') {
@@ -133,7 +259,8 @@ function applyRulesToForm(rules) {
     $('probeXY').value = (rules.cavity.probe_mm ?? [0, 0]).join(', ');
     $('minClearance').value = rules.cavity.min_clearance_mm ?? 0.1;
   }
-  state.extraHoles = Array.isArray(rules.holes) ? rules.holes : [];
+  state.holeRules = Array.isArray(rules.holes) ? structuredClone(rules.holes) : [];
+  renderHoleRules();
   $('lockNets').checked = Boolean(rules.lock_professional_pad_nets);
   $('pinsWrap').classList.toggle('hidden', !$('lockNets').checked);
   $('padPins').value = Array.isArray(rules.pad_net_pins) ? rules.pad_net_pins.join(', ') : '';
@@ -150,8 +277,18 @@ $('inputImportRules').addEventListener('change', async (e) => {
   }
 });
 
-function saveTextFile(filename, content, mime) {
+async function saveOutputFile(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
+  const host = edaHost();
+  if (host?.sys_FileSystem?.saveFile) {
+    try {
+      await host.sys_FileSystem.saveFile(blob, filename);
+      toast(`已保存：${filename}`);
+      return;
+    } catch {
+      // fall through to standard browser download
+    }
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
@@ -160,38 +297,122 @@ function saveTextFile(filename, content, mime) {
 }
 
 $('btnExportRules').addEventListener('click', () => {
-  saveTextFile('fit-rules.json', JSON.stringify(collectRules(), null, 2), 'application/json');
+  saveOutputFile('fit-rules.json', JSON.stringify(collectRules(), null, 2), 'application/json');
 });
 
-// CAD SVG Render
+// Interactive CAD SVG Viewport (Wheel Zoom + Drag Pan + Dynamic Scale Bar + Focus Reticle)
 const svg = $('extSvg');
+
+function updateScaleBar() {
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width || !state.viewBox.w) return;
+  const pxPerMm = rect.width / state.viewBox.w;
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
+  let chosen = steps[0];
+  for (const s of steps) {
+    if (s * pxPerMm >= 32 && s * pxPerMm <= 110) { chosen = s; break; }
+    if (s * pxPerMm < 110) chosen = s;
+  }
+  $('extScaleLine').style.width = `${Math.max(22, Math.min(110, Math.round(chosen * pxPerMm)))}px`;
+  $('extScaleLabel').textContent = `${chosen} mm`;
+}
+
 function applyVb() {
   const { x, y, w, h } = state.viewBox;
   svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  updateScaleBar();
 }
+
+function clientToSvg(evt) {
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width || !rect.height) return { x: 0, y: 0 };
+  return {
+    x: state.viewBox.x + ((evt.clientX - rect.left) / rect.width) * state.viewBox.w,
+    y: state.viewBox.y + ((evt.clientY - rect.top) / rect.height) * state.viewBox.h,
+  };
+}
+
+function zoomBy(factor, cx = null, cy = null) {
+  const vb = state.viewBox;
+  const mx = cx ?? vb.x + vb.w / 2;
+  const my = cy ?? vb.y + vb.h / 2;
+  const nw = vb.w * factor;
+  const nh = vb.h * factor;
+  state.viewBox = {
+    x: mx - ((mx - vb.x) / vb.w) * nw,
+    y: my - ((my - vb.y) / vb.h) * nh,
+    w: nw,
+    h: nh,
+  };
+  applyVb();
+}
+
+svg.addEventListener('wheel', (evt) => {
+  evt.preventDefault();
+  const pt = clientToSvg(evt);
+  zoomBy(evt.deltaY > 0 ? 1.15 : 0.87, pt.x, pt.y);
+});
+
+svg.addEventListener('pointerdown', (evt) => {
+  state.dragging = true;
+  state.dragStart = { clientX: evt.clientX, clientY: evt.clientY, vb: { ...state.viewBox } };
+  svg.setPointerCapture(evt.pointerId);
+});
+
+svg.addEventListener('pointermove', (evt) => {
+  const pt = clientToSvg(evt);
+  $('extCursor').textContent = `X: ${pt.x.toFixed(3)} · Y: ${(-pt.y).toFixed(3)} mm`;
+  if (!state.dragging || !state.dragStart) return;
+  const rect = svg.getBoundingClientRect();
+  const dx = ((evt.clientX - state.dragStart.clientX) / rect.width) * state.dragStart.vb.w;
+  const dy = ((evt.clientY - state.dragStart.clientY) / rect.height) * state.dragStart.vb.h;
+  state.viewBox = {
+    x: state.dragStart.vb.x - dx,
+    y: state.dragStart.vb.y - dy,
+    w: state.dragStart.vb.w,
+    h: state.dragStart.vb.h,
+  };
+  applyVb();
+});
+
+svg.addEventListener('pointerup', () => {
+  state.dragging = false;
+  state.dragStart = null;
+});
 
 function toPath(pts) {
   if (!pts?.length) return '';
   return pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x} ${-y}`).join(' ') + ' Z';
 }
 
-function renderSvg(plot, passed) {
+function renderSvg(resetZoom = false) {
+  const out = state.output;
+  const plot = out?.plot;
   if (!plot) return;
   $('cadPlaceholder').classList.add('hidden');
-  const all = [...(plot.baseline ?? []), ...(plot.candidate ?? []), ...(plot.cavity?.contour ?? [])];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const [x, y] of all) {
-    const sy = -y;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (sy < minY) minY = sy;
-    if (sy > maxY) maxY = sy;
+  if (resetZoom) {
+    const all = [...(plot.baseline ?? []), ...(plot.candidate ?? []), ...(plot.cavity?.contour ?? [])];
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of all) {
+      const sy = -y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (sy < minY) minY = sy;
+      if (sy > maxY) maxY = sy;
+    }
+    const pad = Math.max(maxX - minX, maxY - minY, 2) * 0.22;
+    state.fitBox = { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+    state.viewBox = { ...state.fitBox };
+    applyVb();
   }
-  const pad = Math.max(maxX - minX, maxY - minY, 2) * 0.2;
-  state.fitBox = { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
-  state.viewBox = { ...state.fitBox };
-  applyVb();
 
+  const r = out.result;
+  if (r?.baseline?.outline_size_mm && r?.candidate?.outline_size_mm) {
+    $('extDimHud').classList.remove('hidden');
+    $('extDimHud').textContent = `旧板 ${r.baseline.outline_size_mm[0]}×${r.baseline.outline_size_mm[1]} mm → 新板 ${r.candidate.outline_size_mm[0]}×${r.candidate.outline_size_mm[1]} mm`;
+  }
+
+  const passed = r?.status === 'pass';
   const sw = Math.max(state.fitBox.w, state.fitBox.h) * 0.006;
   const shapes = [];
   if (plot.cavity?.contour?.length) {
@@ -206,29 +427,158 @@ function renderSvg(plot, passed) {
   }
   for (const h of plot.targets ?? []) {
     const [tx, ty] = h.target_xy_mm;
-    shapes.push(`<circle cx="${tx}" cy="${-ty}" r="${sw * 3}" fill="none" stroke="#38BDF8" stroke-width="${sw}" />`);
+    shapes.push(`<circle cx="${tx}" cy="${-ty}" r="${sw * 3.2}" fill="none" stroke="#38BDF8" stroke-width="${sw}" />`);
     if (h.candidate_xy_mm) {
       const [cx, cy] = h.candidate_xy_mm;
-      shapes.push(`<circle cx="${cx}" cy="${-cy}" r="${sw * 2}" fill="${h.status === 'pass' ? '#10B981' : '#F59E0B'}" />`);
+      shapes.push(`<circle cx="${cx}" cy="${-cy}" r="${sw * 2.1}" fill="${h.status === 'pass' ? '#10B981' : '#F59E0B'}" />`);
+      if (h.status !== 'pass') {
+        shapes.push(`<line x1="${tx}" y1="${-ty}" x2="${cx}" y2="${-cy}" stroke="#F59E0B" stroke-width="${sw}" stroke-dasharray="${sw * 2} ${sw}" />`);
+      }
     }
+  }
+  if (state.focusPoint) {
+    const [fx, fy] = state.focusPoint;
+    const rr = sw * 6;
+    shapes.push(`<circle cx="${fx}" cy="${-fy}" r="${rr}" fill="none" stroke="#38BDF8" stroke-width="${sw * 1.2}" stroke-dasharray="${sw * 3} ${sw * 2}" />`);
   }
   svg.innerHTML = shapes.join('');
 }
 
-$('btnZoomIn').addEventListener('click', () => {
-  const vb = state.viewBox;
-  state.viewBox = { x: vb.x + vb.w * 0.1, y: vb.y + vb.h * 0.1, w: vb.w * 0.8, h: vb.h * 0.8 };
+function focusViewOn(xy) {
+  if (!Array.isArray(xy) || xy.length < 2) return;
+  state.focusPoint = xy;
+  const span = Math.max(Math.min(state.fitBox.w, state.fitBox.h) * 0.45, 2.5);
+  state.viewBox = { x: xy[0] - span / 2, y: -xy[1] - span / 2, w: span, h: span };
+  renderSvg(false);
   applyVb();
-});
-$('btnZoomOut').addEventListener('click', () => {
-  const vb = state.viewBox;
-  state.viewBox = { x: vb.x - vb.w * 0.125, y: vb.y - vb.h * 0.125, w: vb.w * 1.25, h: vb.h * 1.25 };
-  applyVb();
-});
+}
+
+$('btnZoomIn').addEventListener('click', () => zoomBy(0.8));
+$('btnZoomOut').addEventListener('click', () => zoomBy(1.25));
 $('btnZoomFit').addEventListener('click', () => {
+  state.focusPoint = null;
   state.viewBox = { ...state.fitBox };
+  renderSvg(false);
   applyVb();
 });
+
+async function highlightSpecificMarkers(markers) {
+  const host = edaHost();
+  if (!host?.dmt_EditorControl?.generateIndicatorMarkers) {
+    toast('当前在独立浏览器中预览；请在嘉立创 EDA 专业版扩展内使用画布高亮');
+    return;
+  }
+  try {
+    await host.dmt_EditorControl.removeIndicatorMarkers();
+    const ok = await host.dmt_EditorControl.generateIndicatorMarkers(
+      markers,
+      { r: 255, g: 60, b: 60, alpha: 1 },
+      2,
+      true
+    );
+    toast(ok ? `已在 PCB 画布高亮定位 ${markers.length} 处标记` : '当前画布不支持指示标记，请先切换到 PCB 标签页');
+  } catch (err) {
+    toast(`画布高亮失败：${err.message}`);
+  }
+}
+
+function renderStructuredDetails(r) {
+  const detailsEl = $('tab-details');
+  const sections = [];
+
+  if (r.error) {
+    sections.push(`<div class="detail-section"><h4>错误提示</h4><div class="pill fail">${escapeHtml(r.error)}</div></div>`);
+  }
+
+  if (r.cavity_checks?.length) {
+    const rows = r.cavity_checks
+      .map(
+        (c) => `
+        <tr>
+          <td class="mono">${c.z_mm} mm</td>
+          <td><span class="pill ${c.status}">${c.status.toUpperCase()}</span></td>
+          <td class="mono">${c.baseline?.clearance_mm ?? '—'} mm</td>
+          <td class="mono">${c.candidate?.clearance_mm ?? '—'} mm</td>
+          <td class="mono">${c.candidate?.outside_area_mm2 ?? '—'} mm²</td>
+        </tr>`
+      )
+      .join('');
+    sections.push(`
+      <div class="detail-section">
+        <h4>多截面内腔余量明细（门槛 ≥ ${r.rules?.cavity?.min_clearance_mm ?? '—'} mm）</h4>
+        <table class="res-table">
+          <thead><tr><th>截面 Z</th><th>结论</th><th>旧板余量</th><th>新板余量</th><th>越界面积</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`);
+  }
+
+  if (r.hole_checks?.length) {
+    const rows = [];
+    r.hole_checks.forEach((h) => {
+      if (h.measurements?.length) {
+        h.measurements.forEach((m, idx) => {
+          const xyAttr = m.candidate_xy_mm ? `data-focus="${m.candidate_xy_mm.join(',')}"` : '';
+          rows.push(`
+            <tr>
+              <td>${escapeHtml(h.name)} #${idx + 1}</td>
+              <td><span class="pill ${m.status}">${m.status.toUpperCase()}</span></td>
+              <td class="mono">${m.nearest_candidate_id ?? '—'}</td>
+              <td class="mono">${m.offset_mm ?? '—'} mm</td>
+              <td>${xyAttr ? `<button type="button" class="mini-btn" ${xyAttr}>定位</button>` : '—'}</td>
+            </tr>`);
+        });
+      } else {
+        rows.push(`
+          <tr>
+            <td>${escapeHtml(h.name)}</td>
+            <td><span class="pill ${h.status}">${h.status.toUpperCase()}</span></td>
+            <td class="mono" colspan="2">孔数 ${h.candidate_count ?? '—'} / 预期 ${h.expected_count ?? '—'}</td>
+            <td>—</td>
+          </tr>`);
+      }
+    });
+    sections.push(`
+      <div class="detail-section">
+        <h4>圆孔与定位孔核验</h4>
+        <table class="res-table">
+          <thead><tr><th>孔组</th><th>结论</th><th>匹配孔 ID</th><th>偏移量</th><th>操作</th></tr></thead>
+          <tbody>${rows.join('')}</tbody>
+        </table>
+      </div>`);
+  }
+
+  if (r.pad_net_check) {
+    const pn = r.pad_net_check;
+    const chRows = (pn.changes ?? [])
+      .map((c) => `<tr><td class="mono">${escapeHtml(c.pin)}</td><td class="mono">${escapeHtml(c.before ?? 'NC')}</td><td class="mono">${escapeHtml(c.after ?? 'NC')}</td></tr>`)
+      .join('');
+    sections.push(`
+      <div class="detail-section">
+        <h4>专业版焊盘锁网（已查 ${pn.checked ?? 0} 引脚 · 结论 <span class="pill ${pn.status}">${pn.status.toUpperCase()}</span>）</h4>
+        ${chRows ? `<table class="res-table"><thead><tr><th>引脚</th><th>旧版网络</th><th>新版网络</th></tr></thead><tbody>${chRows}</tbody></table>` : '<div class="file-meta">全部锁定焊盘网络 0 变动。</div>'}
+      </div>`);
+  }
+
+  detailsEl.innerHTML = sections.join('') || '<div class="empty-msg">无明细项。</div>';
+  detailsEl.querySelectorAll('[data-focus]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const xy = btn.dataset.focus.split(',').map(Number);
+      focusViewOn(xy);
+    });
+  });
+
+  // SHA-256 Fingerprints tab
+  $('tab-fingerprints').innerHTML = `
+    <table class="res-table">
+      <thead><tr><th>输入项</th><th>尺寸 / 规格</th><th>SHA-256 校验指纹</th></tr></thead>
+      <tbody>
+        <tr><td>旧版基线 (${escapeHtml(r.baseline?.source)})</td><td class="mono">${r.baseline?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.baseline?.source_sha256)}</td></tr>
+        <tr><td>新版候选 (${escapeHtml(r.candidate?.source)})</td><td class="mono">${r.candidate?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.candidate?.source_sha256)}</td></tr>
+        <tr><td>外壳模型 (${escapeHtml(r.case_file)})</td><td class="mono">Z=${(r.stl_section_z_mm ?? []).join(',')} mm</td><td class="mono">${escapeHtml(r.case_sha256)}</td></tr>
+      </tbody>
+    </table>`;
+}
 
 $('btnAnalyze').addEventListener('click', async () => {
   const oldBoard = state.oldBoards[Number($('oldBoardSelect').value) || 0];
@@ -241,6 +591,7 @@ $('btnAnalyze').addEventListener('click', async () => {
     const rules = collectRules();
     const out = await analyze(oldBoard, newBoard, state.stlFile, rules);
     state.output = out;
+    state.focusPoint = null;
     const r = out.result;
     state.markers = buildViolationMarkers({ acceptanceResult: out, conflicts: [] }).markers;
 
@@ -255,10 +606,11 @@ $('btnAnalyze').addEventListener('click', async () => {
     $('mNets').textContent = r.pad_net_check ? `${r.pad_net_check.changes?.length ?? 0} 变动` : '未锁网';
 
     $('detailBox').textContent = JSON.stringify(r, null, 2);
+    renderStructuredDetails(r);
     $('btnSaveHtml').disabled = false;
     $('btnSaveJson').disabled = false;
     $('btnHighlight').disabled = state.markers.length === 0;
-    renderSvg(out.plot, r.status === 'pass');
+    renderSvg(true);
     toast(`验收完成：${r.status.toUpperCase()}`);
   } catch (err) {
     toast(`验收出错：${err.message}`);
@@ -267,34 +619,15 @@ $('btnAnalyze').addEventListener('click', async () => {
 
 $('btnSaveHtml').addEventListener('click', () => {
   if (!state.output) return;
-  saveTextFile('pcb-fit-report.html', offlineHtml(state.output.result), 'text/html;charset=utf-8');
+  saveOutputFile('pcb-fit-report.html', offlineHtml(state.output.result), 'text/html;charset=utf-8');
 });
 
 $('btnSaveJson').addEventListener('click', () => {
   if (!state.output) return;
-  saveTextFile('pcb-fit-evidence.json', JSON.stringify(state.output.result, null, 2), 'application/json');
+  saveOutputFile('pcb-fit-evidence.json', JSON.stringify(state.output.result, null, 2), 'application/json');
 });
 
-// Direct JLCEDA Pro 4.1.126 Native Canvas Markers & DRC Integration
-$('btnHighlight').addEventListener('click', async () => {
-  const host = edaHost();
-  if (!host?.dmt_EditorControl?.generateIndicatorMarkers) {
-    toast('当前在独立浏览器中预览；请在嘉立创 EDA 专业版扩展内使用画布高亮');
-    return;
-  }
-  try {
-    await host.dmt_EditorControl.removeIndicatorMarkers();
-    const ok = await host.dmt_EditorControl.generateIndicatorMarkers(
-      state.markers,
-      { r: 255, g: 60, b: 60, alpha: 1 },
-      2,
-      true
-    );
-    toast(ok ? `已在 PCB 画布高亮定位 ${state.markers.length} 处标记` : '当前画布不支持指示标记，请先切换到 PCB 标签页');
-  } catch (err) {
-    toast(`画布高亮失败：${err.message}`);
-  }
-});
+$('btnHighlight').addEventListener('click', () => highlightSpecificMarkers(state.markers));
 
 $('btnClearMarkers').addEventListener('click', async () => {
   const host = edaHost();

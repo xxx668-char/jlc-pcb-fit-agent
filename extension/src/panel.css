@@ -29,7 +29,8 @@ html, body {
   width: 32px; height: 32px; border-radius: 8px; background: #0f172a; color: #38bdf8;
   font-family: var(--mono); font-weight: 700; font-size: 11.5px; display: grid; place-items: center;
 }
-.ext-title { font-weight: 700; font-size: 14px; }
+.ext-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+.ver-tag { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: #eff6ff; color: var(--accent); }
 .ext-sub { font-size: 11px; color: var(--muted); }
 .ext-actions { display: flex; align-items: center; gap: 6px; }
 
@@ -45,14 +46,14 @@ html, body {
 
 .ext-main {
   flex: 1; min-height: 0; padding: 10px;
-  display: grid; grid-template-columns: 360px 1fr; gap: 10px;
+  display: grid; grid-template-columns: 380px 1fr; gap: 10px;
 }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 11px;
   display: flex; flex-direction: column; min-height: 0; overflow: hidden;
 }
 .card-head {
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  padding: 9px 12px; border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
 }
 .card-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -63,10 +64,13 @@ html, body {
   border: 1px solid var(--border); background: var(--subtle); color: var(--ink);
   border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
 }
+.mini-btn:hover { border-color: #94a3b8; }
+.accent-mini { border-color: #bfdbfe; background: #eff6ff; color: var(--accent); font-weight: 500; }
 
-.form-scroll { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 11px; }
+.form-scroll { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .card-foot { padding: 10px 12px; border-top: 1px solid var(--border); background: var(--subtle); }
 .field-group { display: flex; flex-direction: column; gap: 6px; }
+.field-head-row { display: flex; justify-content: space-between; align-items: center; }
 .field-label { font-weight: 600; font-size: 12px; color: var(--ink); }
 .picker-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .pick-btn {
@@ -78,14 +82,27 @@ html, body {
 .file-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
 .select, input[type="text"], input[type="number"] {
-  width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; padding: 6px 8px;
+  width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px 8px;
   font: inherit; font-size: 12px; background: var(--surface); color: var(--ink);
 }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .grid-3 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: end; }
-.field-group label > span { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.field-group label > span { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
 .check-box { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; padding-bottom: 4px; }
 .sep { border: none; border-top: 1px solid var(--border); margin: 2px 0; }
+
+/* Hole Rules Editor */
+.hole-rules-list { display: flex; flex-direction: column; gap: 8px; }
+.hole-rule-card {
+  border: 1px solid var(--border); background: var(--subtle); border-radius: 8px; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.hole-rule-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.hole-rule-top input { font-weight: 600; }
+.del-btn {
+  border: 1px solid #fecaca; background: #fef2f2; color: var(--rose);
+  border-radius: 5px; padding: 3px 7px; font-size: 11px; cursor: pointer; flex-shrink: 0;
+}
 
 .pill {
   font-family: var(--mono); font-size: 11px; font-weight: 600;
@@ -96,28 +113,45 @@ html, body {
 .pill.unknown { background: #fffbeb; color: var(--amber); }
 
 .cad-box {
-  position: relative; flex: 1; min-height: 240px;
+  position: relative; flex: 1; min-height: 230px;
   background:
     linear-gradient(rgba(148,163,184,0.08) 1px, transparent 1px),
     linear-gradient(90deg, rgba(148,163,184,0.08) 1px, transparent 1px),
     #0b1220;
-  background-size: 24px 24px; overflow: hidden;
+  background-size: 24px 24px; overflow: hidden; user-select: none;
 }
 .ext-svg { width: 100%; height: 100%; display: block; cursor: grab; }
+.ext-svg:active { cursor: grabbing; }
 .cad-placeholder {
   position: absolute; inset: 0; display: grid; place-items: center;
   color: #94a3b8; font-size: 13px; pointer-events: none;
 }
+.ext-dim-hud {
+  position: absolute; left: 10px; top: 8px; pointer-events: none;
+  background: rgba(15, 23, 42, 0.85); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.22);
+  border-radius: 7px; padding: 3px 9px; font-family: var(--mono); font-size: 11px;
+}
+.cad-hud-row {
+  position: absolute; left: 10px; right: 10px; bottom: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none;
+}
 .cad-legend {
-  position: absolute; left: 10px; bottom: 8px; display: flex; gap: 10px;
-  background: rgba(15, 23, 42, 0.85); color: #e2e8f0; border-radius: 7px;
-  padding: 4px 10px; font-size: 11px;
+  display: flex; gap: 10px; background: rgba(15, 23, 42, 0.85); color: #e2e8f0;
+  border: 1px solid rgba(148,163,184,0.22); border-radius: 7px; padding: 4px 10px; font-size: 11px;
 }
 .cad-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 .dot.cavity { background: #38bdf8; }
 .dot.baseline { background: #94a3b8; }
 .dot.candidate { background: #10b981; }
 .dot.hole { background: #f59e0b; }
+
+.cad-hud-right { display: flex; gap: 6px; align-items: center; }
+.ext-scale-bar, .ext-cursor {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(15, 23, 42, 0.85); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.22);
+  border-radius: 7px; padding: 4px 9px; font-family: var(--mono); font-size: 11px;
+}
+.ext-scale-line { display: inline-block; width: 42px; height: 5px; border: 1.5px solid #38bdf8; border-top: none; }
 
 .metrics-bar {
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
@@ -127,11 +161,33 @@ html, body {
 .metric span { font-size: 11px; color: var(--muted); }
 .metric strong { font-family: var(--mono); font-size: 13px; }
 
-.detail-box {
-  height: 140px; overflow-y: auto; padding: 10px 12px;
-  border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px;
-  white-space: pre-wrap; background: #fcfcfd; color: var(--ink);
+.ext-tabs {
+  display: flex; align-items: center; gap: 4px; padding: 0 10px;
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--surface);
 }
+.ext-tab {
+  border: none; background: transparent; padding: 7px 10px; font: inherit; font-size: 12px;
+  font-weight: 500; color: var(--muted); border-bottom: 2px solid transparent; cursor: pointer;
+}
+.ext-tab.active { color: var(--ink); border-bottom-color: var(--accent); }
+.copy-btn { margin-left: auto; }
+
+.ext-tab-body { height: 195px; overflow-y: auto; padding: 10px 12px; background: #fcfcfd; }
+.ext-pane { display: none; }
+.ext-pane.active { display: block; }
+.empty-msg { color: var(--muted); font-size: 12px; padding: 12px 2px; }
+
+.detail-section { margin-bottom: 10px; }
+.detail-section h4 { margin: 0 0 5px; font-size: 12px; color: var(--muted); }
+.res-table { width: 100%; border-collapse: collapse; font-size: 11.8px; }
+.res-table th, .res-table td { padding: 5px 7px; text-align: left; border-bottom: 1px solid var(--border); }
+.res-table th { background: var(--subtle); color: var(--muted); font-weight: 600; font-size: 11px; }
+.mono { font-family: var(--mono); }
+.raw-pre {
+  margin: 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word;
+  background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 7px;
+}
+
 .hidden { display: none !important; }
 .toast {
   position: fixed; right: 16px; bottom: 16px; background: #0f172a; color: #f8fafc;

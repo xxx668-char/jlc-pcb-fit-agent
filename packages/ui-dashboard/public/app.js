@@ -1,12 +1,16 @@
 const state = {
   scenarios: [],
+  providers: [],
   activeScenarioId: null,
   payload: null,
+  lastAgentPayload: null,
   stage: 'after', // 'after' | 'before'
+  focusPoint: null, // [x, y] in mm for pulsing reticle
   viewBox: { x: -10, y: -10, w: 20, h: 20 },
   fitBox: { x: -10, y: -10, w: 20, h: 20 },
   dragging: false,
   dragStart: null,
+  expandedEvalIdx: null,
   layers: {
     cavity: true,
     baseline: true,
@@ -22,7 +26,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+  showToast._t = setTimeout(() => el.classList.add('hidden'), 3400);
 }
 
 function downloadFile(filename, content, type) {
@@ -41,15 +45,15 @@ function escapeHtml(text) {
     .replaceAll('>', '&gt;');
 }
 
+function switchView(viewName) {
+  document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
+  if (viewName === 'benchmark') loadBenchmarkResults();
+}
+
 // Navigation tabs
 document.querySelectorAll('.nav-tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-    btn.classList.add('active');
-    $(`view-${btn.dataset.view}`).classList.add('active');
-    if (btn.dataset.view === 'benchmark') loadBenchmarkResults();
-  });
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
 // Inspector sub-tabs
@@ -81,15 +85,36 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
     document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.stage = btn.dataset.stage;
+    state.focusPoint = null;
     renderPayloadView();
   });
 });
 
-// SVG Zoom & Pan
+// SVG Zoom, Pan & Dynamic Scale Bar
 const svg = $('cadSvg');
+
+function updateScaleBar() {
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width || !state.viewBox.w) return;
+  const pxPerMm = rect.width / state.viewBox.w;
+  const niceSteps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+  let chosen = niceSteps[0];
+  for (const step of niceSteps) {
+    if (step * pxPerMm >= 36 && step * pxPerMm <= 120) {
+      chosen = step;
+      break;
+    }
+    if (step * pxPerMm < 120) chosen = step;
+  }
+  const widthPx = Math.max(24, Math.min(130, Math.round(chosen * pxPerMm)));
+  $('scaleLine').style.width = `${widthPx}px`;
+  $('scaleLabel').textContent = `${chosen} mm`;
+}
+
 function applyViewBox() {
   const { x, y, w, h } = state.viewBox;
   svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  updateScaleBar();
 }
 
 function zoomBy(factor, cx = null, cy = null) {
@@ -105,6 +130,21 @@ function zoomBy(factor, cx = null, cy = null) {
     h: nh,
   };
   applyViewBox();
+}
+
+function focusCadPoint(xyMm, label = '') {
+  if (!Array.isArray(xyMm) || xyMm.length < 2 || !Number.isFinite(xyMm[0]) || !Number.isFinite(xyMm[1])) return;
+  state.focusPoint = xyMm;
+  const span = Math.max(Math.min(state.fitBox.w, state.fitBox.h) * 0.42, 2.5);
+  state.viewBox = {
+    x: xyMm[0] - span / 2,
+    y: -xyMm[1] - span / 2,
+    w: span,
+    h: span,
+  };
+  renderCad(false);
+  applyViewBox();
+  if (label) showToast(`已定位到 ${label} (${xyMm[0].toFixed(2)}, ${xyMm[1].toFixed(2)}) mm`);
 }
 
 function clientToSvg(evt) {
@@ -132,7 +172,6 @@ svg.addEventListener('pointerdown', (evt) => {
 
 svg.addEventListener('pointermove', (evt) => {
   const pt = clientToSvg(evt);
-  // Display real engineering Y (upwards) by negating SVG Y
   $('cursorCoords').textContent = `X: ${pt.x.toFixed(3)} mm · Y: ${(-pt.y).toFixed(3)} mm`;
   if (!state.dragging || !state.dragStart) return;
   const rect = svg.getBoundingClientRect();
@@ -152,10 +191,14 @@ svg.addEventListener('pointerup', () => {
   state.dragStart = null;
 });
 
+window.addEventListener('resize', updateScaleBar);
+
 $('btnZoomIn').addEventListener('click', () => zoomBy(0.8));
 $('btnZoomOut').addEventListener('click', () => zoomBy(1.25));
 $('btnZoomFit').addEventListener('click', () => {
+  state.focusPoint = null;
   state.viewBox = { ...state.fitBox };
+  renderCad(false);
   applyViewBox();
 });
 
@@ -221,7 +264,7 @@ function computeFitBox(plot) {
   }
   const spanX = Math.max(maxX - minX, 2);
   const spanY = Math.max(maxY - minY, 2);
-  const pad = Math.max(spanX, spanY) * 0.22;
+  const pad = Math.max(spanX, spanY) * 0.24;
   return { x: minX - pad, y: minY - pad, w: spanX + pad * 2, h: spanY + pad * 2 };
 }
 
@@ -230,6 +273,7 @@ function renderCad(resetZoom = false) {
   const plot = active?.plot;
   if (!plot) {
     $('cadEmpty').classList.remove('hidden');
+    $('dimHud').classList.add('hidden');
     svg.innerHTML = '';
     return;
   }
@@ -240,12 +284,22 @@ function renderCad(resetZoom = false) {
     applyViewBox();
   }
 
+  // Board dimensions HUD
+  const baseDim = active.result?.baseline?.outline_size_mm;
+  const candDim = active.result?.candidate?.outline_size_mm;
+  if (baseDim && candDim) {
+    $('dimHud').classList.remove('hidden');
+    $('dimHud').textContent = `旧板 ${baseDim[0]}×${baseDim[1]} mm  →  新版 ${candDim[0]}×${candDim[1]} mm`;
+  } else {
+    $('dimHud').classList.add('hidden');
+  }
+
   const sw = Math.max(state.fitBox.w, state.fitBox.h) * 0.0055;
   const parts = [];
 
-  // Axis crosshairs at origin
-  parts.push(`<line x1="${state.fitBox.x - 100}" y1="0" x2="${state.fitBox.x + state.fitBox.w + 100}" y2="0" stroke="rgba(148,163,184,0.18)" stroke-width="${sw * 0.6}" stroke-dasharray="${sw * 3} ${sw * 3}" />`);
-  parts.push(`<line x1="0" y1="${state.fitBox.y - 100}" x2="0" y2="${state.fitBox.y + state.fitBox.h + 100}" stroke="rgba(148,163,184,0.18)" stroke-width="${sw * 0.6}" stroke-dasharray="${sw * 3} ${sw * 3}" />`);
+  // Origin crosshair
+  parts.push(`<line x1="${state.fitBox.x - 100}" y1="0" x2="${state.fitBox.x + state.fitBox.w + 100}" y2="0" stroke="rgba(148,163,184,0.16)" stroke-width="${sw * 0.6}" stroke-dasharray="${sw * 3} ${sw * 3}" />`);
+  parts.push(`<line x1="0" y1="${state.fitBox.y - 100}" x2="0" y2="${state.fitBox.y + state.fitBox.h + 100}" stroke="rgba(148,163,184,0.16)" stroke-width="${sw * 0.6}" stroke-dasharray="${sw * 3} ${sw * 3}" />`);
 
   // Cavity polygon & islands
   if (state.layers.cavity && plot.cavity?.contour?.length) {
@@ -255,7 +309,7 @@ function renderCad(resetZoom = false) {
     ].join(' ');
     parts.push(`<path d="${cavityPath}" fill="rgba(56,189,248,0.09)" fill-rule="evenodd" stroke="#38BDF8" stroke-width="${sw * 1.15}" />`);
     for (const island of plot.cavity.islands ?? []) {
-      parts.push(`<path d="${pointsToPath(island)}" fill="rgba(239,68,68,0.22)" stroke="#F87171" stroke-width="${sw}" />`);
+      parts.push(`<path d="${pointsToPath(island)}" fill="rgba(239,68,68,0.24)" stroke="#F87171" stroke-width="${sw}" />`);
     }
   }
 
@@ -268,11 +322,14 @@ function renderCad(resetZoom = false) {
   if (state.layers.candidate && plot.candidate?.length) {
     const pass = active.result?.status === 'pass';
     const stroke = pass ? '#10B981' : '#F43F5E';
-    const fill = pass ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.15)';
+    const fill = pass ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.17)';
+    if (!pass) {
+      parts.push(`<path d="${pointsToPath(plot.candidate)}" fill="none" stroke="rgba(244,63,94,0.35)" stroke-width="${sw * 3.2}" />`);
+    }
     parts.push(`<path d="${pointsToPath(plot.candidate)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw * 1.35}" />`);
   }
 
-  // Holes & target vectors
+  // Holes & drift vectors
   if (state.layers.holes && plot.targets?.length) {
     for (const h of plot.targets) {
       const [tx, ty] = h.target_xy_mm;
@@ -284,12 +341,13 @@ function renderCad(resetZoom = false) {
         parts.push(`<circle cx="${cx}" cy="${-cy}" r="${r * 0.72}" fill="${ok ? '#10B981' : '#F59E0B'}" stroke="#0B1220" stroke-width="${sw * 0.5}" />`);
         if (!ok) {
           parts.push(`<line x1="${tx}" y1="${-ty}" x2="${cx}" y2="${-cy}" stroke="#F59E0B" stroke-width="${sw}" stroke-dasharray="${sw * 2} ${sw}" />`);
+          parts.push(`<text x="${(tx + cx) / 2}" y="${-(ty + cy) / 2 - sw * 2.4}" fill="#FCD34D" font-size="${sw * 5.2}" font-family="monospace" text-anchor="middle">Δ${h.offset_mm}mm</text>`);
         }
       }
     }
   }
 
-  // Copper conflicts (from repair precheck)
+  // Copper conflicts
   const conflicts = state.payload?.repair?.conflicts ?? [];
   for (const cf of conflicts) {
     const xy = cf.center_mm ?? cf.xy_mm;
@@ -297,6 +355,19 @@ function renderCad(resetZoom = false) {
     const r = sw * 5;
     parts.push(`<circle cx="${xy[0]}" cy="${-xy[1]}" r="${r}" fill="rgba(245,158,11,0.22)" stroke="#F59E0B" stroke-width="${sw * 1.2}" />`);
     parts.push(`<circle cx="${xy[0]}" cy="${-xy[1]}" r="${sw * 1.4}" fill="#F59E0B" />`);
+  }
+
+  // Focus reticle
+  if (state.focusPoint) {
+    const [fx, fy] = state.focusPoint;
+    const rr = sw * 6.5;
+    parts.push(`
+      <g class="focus-reticle">
+        <circle cx="${fx}" cy="${-fy}" r="${rr}" fill="none" stroke="#38BDF8" stroke-width="${sw * 1.2}" stroke-dasharray="${sw * 3} ${sw * 2}" />
+        <line x1="${fx - rr * 1.5}" y1="${-fy}" x2="${fx + rr * 1.5}" y2="${-fy}" stroke="#38BDF8" stroke-width="${sw * 0.8}" />
+        <line x1="${fx}" y1="${-fy - rr * 1.5}" x2="${fx}" y2="${-fy + rr * 1.5}" stroke="#38BDF8" stroke-width="${sw * 0.8}" />
+      </g>
+    `);
   }
 
   svg.innerHTML = parts.join('');
@@ -309,15 +380,64 @@ function updateGateCard(idPrefix, status, badgeText, descText) {
   $(`${idPrefix}Desc`).textContent = descText;
 }
 
+function renderEcoCards(container, ecos, enableFocus = false) {
+  if (!ecos.length) {
+    container.innerHTML = '<div class="empty-state">当前无待处理的人工 ECO 冲突项。</div>';
+    return;
+  }
+  container.innerHTML = '';
+  for (const item of ecos) {
+    const hasLoc = Array.isArray(item.locationMm) && item.locationMm.length >= 2;
+    const card = document.createElement('div');
+    card.className = `eco-card ${item.severity || 'high'}${enableFocus && hasLoc ? ' clickable' : ''}`;
+    card.innerHTML = `
+      <div class="eco-top">
+        <span>${escapeHtml(item.category)}</span>
+        <span class="mono-chip">${escapeHtml(item.primitiveId || '—')}</span>
+      </div>
+      <div class="eco-meta">Layer: ${escapeHtml(item.layerId ?? '—')} · Net: ${escapeHtml(item.netName ?? '—')}${hasLoc ? ` · XY: (${item.locationMm.join(', ')}) mm` : ''}</div>
+      <div class="eco-action">${escapeHtml(item.message)}<br /><strong>建议：</strong>${escapeHtml(item.action)}${enableFocus && hasLoc ? ' <span class="focus-hint">[点击定位视图]</span>' : ''}</div>
+    `;
+    if (enableFocus && hasLoc) {
+      card.addEventListener('click', () => focusCadPoint(item.locationMm, item.primitiveId || item.category));
+    }
+    container.appendChild(card);
+  }
+}
+
 function renderPayloadView() {
   const p = state.payload;
   if (!p) return;
   const active = getActiveAnalysis();
   const r = active?.result;
 
-  // Z badge
+  // Honest Simulation Banner
+  const simBanner = $('simBanner');
+  if (p.simulated && p.simulationNote) {
+    simBanner.textContent = p.simulationNote;
+    simBanner.classList.remove('hidden');
+  } else {
+    simBanner.classList.add('hidden');
+  }
+
+  // Z badge & Multi-Z slice status strip
   const zs = r?.stl_section_z_mm ?? [];
   $('activeZBadge').textContent = zs.length ? `Z = ${zs.join(', ')} mm` : 'Z = — mm';
+  const cavities = r?.cavity_checks ?? [];
+  const sliceStrip = $('sliceStrip');
+  if (cavities.length) {
+    sliceStrip.classList.remove('hidden');
+    sliceStrip.innerHTML = cavities
+      .map((c) => {
+        const ok = c.status === 'pass';
+        const cand = c.candidate || {};
+        const metric = cand.outside_area_mm2 > 0 ? `越界 ${cand.outside_area_mm2} mm²` : `余量 ${cand.clearance_mm ?? '—'} mm`;
+        return `<span class="slice-pill ${ok ? 'pass' : 'fail'}">Z=${c.z_mm}mm · ${metric} · ${ok ? 'PASS' : 'FAIL'}</span>`;
+      })
+      .join('');
+  } else {
+    sliceStrip.classList.add('hidden');
+  }
 
   // Verdict card
   const status = p.finalStatus || r?.status || 'unknown';
@@ -325,19 +445,20 @@ function renderPayloadView() {
     pass: ['PASS · 验收通过', '全部截面余量、孔位与锁网均满足规则'],
     repaired: ['REPAIRED · 安全修复通过', '已在隔离副本完成机械修补并通过确定性门禁'],
     blocked: ['BLOCKED · 高风险拦截', '预检发现涉铜/器件冲突，已拒绝盲改并输出人工 ECO'],
+    blocked_with_eco: ['BLOCKED · 高风险拦截', '预检发现涉铜/器件冲突，已拒绝盲改并输出人工 ECO'],
     rolled_back: ['ROLLED BACK · 原子回滚', '门禁校验发现退化，副本已精确回滚至修改前字节'],
+    rolled_back_with_eco: ['ROLLED BACK · 原子回滚', '门禁校验发现退化，副本已精确回滚至修改前字节'],
     fail: ['FAIL · 验收未通过', '检出板壳干涉、孔位偏移或锁网异常'],
-    unknown: ['UNKNOWN · 无法判定', r?.error || '输入存在开环或缺失基线'],
+    unknown: ['UNKNOWN · 待确认', p.summary || r?.error || '输入存在开环或门禁待补齐'],
   };
-  const [pillText, headline] = verdictMeta[status] || [status.toUpperCase(), ''];
+  const [pillText, headline] = verdictMeta[status] || [status.toUpperCase(), p.summary || ''];
   const vc = $('verdictCard');
   vc.className = `verdict-card ${status}`;
   $('verdictLabel').textContent = pillText;
   $('verdictDuration').textContent = p.durationMs != null ? `${p.durationMs} ms` : '';
-  $('verdictHeadline').textContent = headline;
+  $('verdictHeadline').textContent = p.summary || headline;
 
   // KPIs
-  const cavities = r?.cavity_checks ?? [];
   const minClear = cavities.length ? Math.min(...cavities.map((c) => c.candidate?.clearance_mm ?? 0)) : null;
   const maxOutside = cavities.length ? Math.max(...cavities.map((c) => c.candidate?.outside_area_mm2 ?? 0)) : null;
   const holeOffsets = (r?.hole_checks ?? []).flatMap((h) => (h.measurements ?? []).map((m) => m.offset_mm ?? 0));
@@ -375,13 +496,13 @@ function renderPayloadView() {
     }
     if (g.drc) {
       if (g.drc.skipped) {
-        updateGateCard('gate3', 'skip', 'SKIPPED', '未启用实时客户端 DRC（可接 lceda-pro 开启）');
+        updateGateCard('gate3', 'skip', 'SKIPPED', '未启用实时客户端 DRC（可在驾驶舱勾选 --live-drc）');
       } else {
         updateGateCard(
           'gate3',
           g.drc.passed ? 'pass' : 'fail',
           g.drc.passed ? 'PASS' : 'ROLLBACK',
-          `改前 ${g.drc.beforeTotal ?? 0} → 改后 ${g.drc.afterTotal ?? 0}（新增 ${g.drc.addedCount ?? 0}）`
+          `${p.simulated ? '[模拟] ' : ''}改前 ${g.drc.beforeTotal ?? 0} → 改后 ${g.drc.afterTotal ?? 0}（新增 ${g.drc.addedCount ?? 0}）`
         );
       }
     } else {
@@ -410,38 +531,23 @@ function renderPayloadView() {
   }
 
   // Trace list
-  const traceEl = $('traceList');
-  traceEl.innerHTML = (p.trace ?? [])
+  $('traceList').innerHTML = (p.trace ?? [])
     .map(
       (item) => `
       <li class="trace-item">
         <div class="trace-head">
           <span class="phase-tag ${escapeHtml(item.phase)}">${escapeHtml(item.phase)}</span>
-          <span class="trace-tool">#${item.step} · ${escapeHtml(item.tool)}</span>
+          <span class="trace-tool">#${item.step} · ${escapeHtml(item.tool || 'agent')}</span>
         </div>
         <div class="trace-summary">${escapeHtml(item.summary)}</div>
       </li>`
     )
     .join('');
 
-  // ECO items
+  // ECO items (clickable to focus CAD!)
   const ecos = p.ecoItems ?? [];
   $('ecoCount').textContent = String(ecos.length);
-  $('ecoList').innerHTML = ecos.length
-    ? ecos
-        .map(
-          (item) => `
-        <div class="eco-card ${escapeHtml(item.severity)}">
-          <div class="eco-top">
-            <span>${escapeHtml(item.category)}</span>
-            <span class="mono-chip">${escapeHtml(item.primitiveId)}</span>
-          </div>
-          <div class="eco-meta">Layer: ${escapeHtml(item.layerId)} · Net: ${escapeHtml(item.netName)}${item.locationMm ? ` · XY: (${item.locationMm.join(', ')}) mm` : ''}</div>
-          <div class="eco-action">${escapeHtml(item.message)}<br /><strong>建议：</strong>${escapeHtml(item.action)}</div>
-        </div>`
-        )
-        .join('')
-    : '<div class="empty-state">当前无待处理的人工 ECO 冲突项。</div>';
+  renderEcoCards($('ecoList'), ecos, true);
 
   // Raw JSON
   const { htmlReport, ...jsonSafe } = p;
@@ -452,6 +558,7 @@ function renderPayloadView() {
 
 async function selectScenario(scenario) {
   state.activeScenarioId = scenario.id;
+  state.focusPoint = null;
   document.querySelectorAll('.scenario-card').forEach((el) => {
     el.classList.toggle('active', el.dataset.id === scenario.id);
   });
@@ -519,12 +626,43 @@ async function loadScenarios() {
   if (state.scenarios.length) selectScenario(state.scenarios[0]);
 }
 
+async function loadProviders() {
+  const res = await fetch('/api/providers');
+  const data = await res.json();
+  state.providers = data.providers ?? [];
+  const optionsHtml = state.providers
+    .map((p) => {
+      const tag = p.id === 'mock' ? '' : p.configured ? ' (已配环境变量)' : ' (需填 Key)';
+      return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}${tag}</option>`;
+    })
+    .join('');
+  $('agentProvider').innerHTML = optionsHtml;
+  $('evalProvider').innerHTML = optionsHtml;
+
+  const syncAgentProvider = () => {
+    const p = state.providers.find((x) => x.id === $('agentProvider').value);
+    $('agentModel').placeholder = p?.defaultModel || '';
+    $('agentApiWrap').classList.toggle('hidden', !p || p.id === 'mock');
+  };
+  $('agentProvider').addEventListener('change', syncAgentProvider);
+  syncAgentProvider();
+
+  const syncEvalProvider = () => {
+    const p = state.providers.find((x) => x.id === $('evalProvider').value);
+    $('evalModel').placeholder = p?.defaultModel || '默认模型';
+    $('evalApiKey').classList.toggle('hidden', !p || p.id === 'mock' || !p.requiresApiKey);
+  };
+  $('evalProvider').addEventListener('change', syncEvalProvider);
+  syncEvalProvider();
+}
+
 async function loadStatus() {
   try {
     const res = await fetch('/api/status');
     const data = await res.json();
     const pill = $('edaPill');
     const text = $('edaPillText');
+    if (data.cardDemoAvailable) $('btnPresetCard').classList.remove('hidden');
     if (data.eda?.available) {
       pill.className = data.eda.connected ? 'status-pill ok' : 'status-pill warn';
       text.textContent = data.eda.connected
@@ -539,36 +677,151 @@ async function loadStatus() {
   }
 }
 
-// Custom Form
-$('customForm').addEventListener('submit', async (evt) => {
+// View 2: AI Agent Cockpit
+const agentPresets = {
+  revb: {
+    oldPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    newDir: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevB',
+    stlPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\housing.stl',
+    rulesPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\fixed.json',
+    pcbMember: '',
+  },
+  reva: {
+    oldPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    newDir: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    stlPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\housing.stl',
+    rulesPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\fixed.json',
+    pcbMember: '',
+  },
+  card: {
+    oldPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\RevB',
+    newDir: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\RevC-test-hole-0p8mm',
+    stlPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\B-Electronics-spacer.stl',
+    rulesPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\portable-examples\\card.json',
+    pcbMember: 'pcb/PCB2.epcb2',
+  },
+};
+
+document.querySelectorAll('[data-agent-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = agentPresets[btn.dataset.agentPreset];
+    if (!preset) return;
+    $('agentOldPath').value = preset.oldPath;
+    $('agentNewDir').value = preset.newDir;
+    $('agentStlPath').value = preset.stlPath;
+    $('agentRulesPath').value = preset.rulesPath;
+    $('agentPcbMember').value = preset.pcbMember;
+    showToast('已填入工程预设参数');
+  });
+});
+
+function renderAgentCockpit(data) {
+  state.lastAgentPayload = data;
+  $('btnSendToCad').disabled = !data.analysis;
+  const status = data.finalStatus || 'unknown';
+  const badge = $('agentStatusBadge');
+  badge.className = `verdict-pill ${status}`;
+  badge.textContent = status.toUpperCase();
+  $('agentModelBadge').textContent = `${data.modelInfo?.provider || 'mock'} / ${data.modelInfo?.model || 'default'} · ${data.durationMs ?? 0} ms`;
+  $('agentSummaryBox').textContent = data.summary || '执行完毕。';
+
+  // Plan stepper
+  const plan = data.ledger?.plan ?? [];
+  $('agentPlanStepper').innerHTML = plan
+    .map(
+      (step, i) => `
+      <div class="plan-step ${escapeHtml(step.status || 'pending')}">
+        <span class="plan-step-id">STEP ${i + 1} · ${escapeHtml((step.status || 'pending').toUpperCase())}</span>
+        <span class="plan-step-title">${escapeHtml(step.title)}</span>
+      </div>`
+    )
+    .join('');
+
+  // Constraint ledger
+  const c = data.ledger?.constraints ?? {};
+  const inp = data.ledger?.inputs ?? {};
+  const cards = [
+    ['装配基准模式', c.pcbOrigin || '—'],
+    ['STL 切片高度 Z', Array.isArray(c.sliceZMm) ? `${c.sliceZMm.join(', ')} mm` : '—'],
+    ['最小内腔余量', c.minClearanceMm != null ? `${c.minClearanceMm} mm` : '—'],
+    ['焊盘锁网范围', c.lockedPadNets ? (c.padNetPins?.length ? c.padNetPins.join(', ') : '全板锁定') : '未开启'],
+    ['基线 SHA-256', inp.baselineSha256 ? `${inp.baselineSha256.slice(0, 16)}…` : '—'],
+    ['候选板 SHA-256', inp.candidateSha256 ? `${inp.candidateSha256.slice(0, 16)}…` : '—'],
+  ];
+  $('agentLedgerGrid').innerHTML = cards
+    .map(([k, v]) => `<div class="ledger-item"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
+    .join('');
+
+  // ReAct & Reflection Trace
+  $('agentTraceList').innerHTML = (data.ledger?.trace ?? [])
+    .map(
+      (item) => `
+      <li class="trace-item">
+        <div class="trace-head">
+          <span class="phase-tag ${escapeHtml(item.phase)}">${escapeHtml(item.phase)}</span>
+          <span class="trace-tool">#${item.step} · ${escapeHtml(item.tool || 'orchestrator')}</span>
+        </div>
+        <div class="trace-summary">${escapeHtml(item.summary)}</div>
+      </li>`
+    )
+    .join('');
+
+  renderEcoCards($('agentEcoList'), data.ledger?.ecoItems ?? [], false);
+}
+
+$('agentForm').addEventListener('submit', async (evt) => {
   evt.preventDefault();
-  const fd = new FormData(evt.target);
-  const body = Object.fromEntries(fd.entries());
-  if (!body.rulesJson?.trim()) delete body.rulesJson;
+  const btn = $('btnRunAgent');
+  btn.disabled = true;
+  btn.textContent = 'Fit-Agent 执行中...';
   try {
-    const res = await fetch('/api/analyze-custom', {
+    const body = {
+      provider: $('agentProvider').value,
+      model: $('agentModel').value.trim(),
+      apiKey: $('agentApiKey').value.trim(),
+      baseUrl: $('agentBaseUrl').value.trim(),
+      task: $('agentTask').value.trim(),
+      oldPath: $('agentOldPath').value.trim(),
+      newProjectDir: $('agentNewDir').value.trim(),
+      stlPath: $('agentStlPath').value.trim(),
+      rulesPath: $('agentRulesPath').value.trim(),
+      newPcbMember: $('agentPcbMember').value.trim(),
+      runLiveDrc: $('agentLiveDrc').checked,
+    };
+    const res = await fetch('/api/run-agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await res.json();
-    if (!data.ok) throw new Error(data.error);
-    state.payload = data;
-    state.activeScenarioId = 'custom';
-    $('activeScenarioTitle').textContent = `自定义工程：${body.newPath.split(/[\\/]/).at(-1)}`;
-    $('compareToggle').classList.add('hidden');
-    $('btnExportHtml').disabled = !data.htmlReport;
-    $('btnExportJson').disabled = false;
-    $('btnHighlightEda').disabled = !(data.markers && data.markers.length);
-    document.querySelector('.nav-tab[data-view="workbench"]').click();
-    renderPayloadView();
-    showToast('自定义工程验收完成');
+    if (!data.ok) throw new Error(data.error || 'Agent 执行失败');
+    renderAgentCockpit(data);
+    showToast(`Fit-Agent 完成：${data.finalStatus}`);
   } catch (err) {
-    showToast(`分析失败：${err.message}`);
+    showToast(`执行出错：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '启动 Fit-Agent 闭环执行';
   }
 });
 
-// Multi-Model Benchmark View
+$('btnSendToCad').addEventListener('click', () => {
+  if (!state.lastAgentPayload) return;
+  state.payload = state.lastAgentPayload;
+  state.activeScenarioId = 'agent-run';
+  state.focusPoint = null;
+  $('activeScenarioTitle').textContent = `Fit-Agent 闭环结果 (${state.payload.modelInfo?.provider}/${state.payload.modelInfo?.model})`;
+  const hasCompare = Boolean(state.payload.beforeAnalysis && state.payload.afterAnalysis);
+  $('compareToggle').classList.toggle('hidden', !hasCompare);
+  state.stage = hasCompare ? 'after' : 'before';
+  $('btnExportHtml').disabled = !state.payload.htmlReport;
+  $('btnExportJson').disabled = false;
+  $('btnHighlightEda').disabled = !(state.payload.markers && state.payload.markers.length);
+  switchView('workbench');
+  renderPayloadView();
+});
+
+// View 3: Multi-Model Benchmark
 async function loadBenchmarkResults() {
   const res = await fetch('/api/eval-results');
   const data = await res.json();
@@ -580,8 +833,8 @@ async function loadBenchmarkResults() {
     $('benchRollbackRate').textContent = '—';
     $('benchContent').innerHTML = `
       <div class="empty-state">
-        暂无多模型评测 JSON 文件。运行多模型评测套件后，结果会自动出现在此看板：<br />
-        <code>node benchmarks/eval-suite.mjs --provider mock --out benchmarks/results/eval-mock.json</code>
+        暂无多模型评测 JSON 文件。点击右上角「运行 C1–C5 评测」，或在终端运行：<br />
+        <code>npm run eval:models -- --provider mock --out benchmarks/results/eval-mock.json</code>
       </div>`;
     return;
   }
@@ -590,8 +843,8 @@ async function loadBenchmarkResults() {
   $('benchBlockRate').textContent = `${avg(reports.map((r) => r.highRiskBlockRate ?? 0))}%`;
   $('benchRollbackRate').textContent = `${avg(reports.map((r) => r.rollbackIntegrityRate ?? 0))}%`;
 
-  const rows = reports
-    .map((rep) => {
+  const tbody = reports
+    .map((rep, idx) => {
       const pct = Math.round((rep.passRate ?? 0) * 100);
       const caseBadges = (rep.cases ?? [])
         .map(
@@ -599,8 +852,32 @@ async function loadBenchmarkResults() {
             `<span class="badge ${c.passed ? 'emerald' : 'rose'}" title="${escapeHtml(c.id)}: ${escapeHtml(c.actualStatus)}">${escapeHtml(c.id.split('_')[0])}</span>`
         )
         .join(' ');
+      const expanded = state.expandedEvalIdx === idx;
+      const drawerHtml = expanded
+        ? `<tr class="case-drawer-row"><td colspan="7">
+            <div class="case-audit-grid">
+              ${(rep.cases ?? [])
+                .map((c) => {
+                  const checksHtml = Object.entries(c.checks ?? {})
+                    .map(([k, v]) => `<span class="check-chip ${v ? '' : 'bad'}">${escapeHtml(k)} ${v ? '✓' : '✕'}</span>`)
+                    .join('');
+                  return `
+                    <div class="case-audit-card ${c.passed ? 'pass' : 'fail'}">
+                      <div class="scenario-card-top">
+                        <strong>${escapeHtml(c.id)}</strong>
+                        <span class="badge ${c.passed ? 'emerald' : 'rose'}">${escapeHtml(c.actualStatus)}</span>
+                      </div>
+                      <div class="mono-muted" style="margin-top:3px;">预期: ${escapeHtml(c.expected?.finalStatus)} · ${c.durationMs ?? 0} ms</div>
+                      <div style="font-size:11.6px;margin-top:4px;color:#334155;">${escapeHtml(c.summary || c.error || '')}</div>
+                      <div class="case-checks">${checksHtml}</div>
+                    </div>`;
+                })
+                .join('')}
+            </div>
+          </td></tr>`
+        : '';
       return `
-        <tr>
+        <tr class="bench-row" data-eval-idx="${idx}">
           <td><strong>${escapeHtml(rep.vendor || rep.provider || 'unknown')}</strong><br /><span class="mono-muted">${escapeHtml(rep.model || rep.file)}</span></td>
           <td>
             <div class="bar-wrap">
@@ -611,9 +888,9 @@ async function loadBenchmarkResults() {
           <td><span class="mono-chip">${Math.round((rep.safeRepairRate ?? 0) * 100)}%</span></td>
           <td><span class="mono-chip">${Math.round((rep.highRiskBlockRate ?? 0) * 100)}%</span></td>
           <td><span class="mono-chip">${Math.round((rep.rollbackIntegrityRate ?? 0) * 100)}%</span></td>
-          <td><span class="mono-muted">${rep.avgDurationMs ?? '—'} ms</span></td>
+          <td><span class="mono-muted">${rep.avgDurationMs != null ? `${Math.round(rep.avgDurationMs)} ms` : '—'}</span></td>
           <td>${caseBadges}</td>
-        </tr>`;
+        </tr>${drawerHtml}`;
     })
     .join('');
 
@@ -630,12 +907,129 @@ async function loadBenchmarkResults() {
           <th>分项用例 (C1–C5)</th>
         </tr>
       </thead>
-      <tbody>${rows}</tbody>
+      <tbody>${tbody}</tbody>
     </table>`;
+
+  $('benchContent').querySelectorAll('.bench-row').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      const idx = Number(tr.dataset.evalIdx);
+      state.expandedEvalIdx = state.expandedEvalIdx === idx ? null : idx;
+      loadBenchmarkResults();
+    });
+  });
 }
+
+$('btnRunEvalNow').addEventListener('click', async () => {
+  const btn = $('btnRunEvalNow');
+  btn.disabled = true;
+  btn.textContent = '评测中 (C1–C5)...';
+  try {
+    const res = await fetch('/api/run-eval', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: $('evalProvider').value,
+        model: $('evalModel').value.trim(),
+        apiKey: $('evalApiKey').value.trim(),
+        save: true,
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '评测失败');
+    state.expandedEvalIdx = 0;
+    await loadBenchmarkResults();
+    showToast(`评测完成：${data.report.passedCases}/${data.report.totalCases} 通过，已保存 ${data.savedFile}`);
+  } catch (err) {
+    showToast(`评测失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '运行 C1–C5 评测';
+  }
+});
 
 $('btnRefreshEval').addEventListener('click', loadBenchmarkResults);
 
+// View 4: Custom Local Project
+const customPresets = {
+  revb: {
+    oldPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    newPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevB',
+    stlPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\housing.stl',
+    rulesPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\fixed.json',
+    rulesJson: '',
+  },
+  shifted: {
+    oldPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    newPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevB-origin-shifted',
+    stlPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\housing.stl',
+    rulesPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\datum-points.json',
+    rulesJson: '',
+  },
+  boss: {
+    oldPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    newPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\RevA',
+    stlPath: 'D:\\Antigravity\\jlc-pcb-fit-agent\\benchmarks\\pro-datum\\housing-with-boss.stl',
+    rulesPath: '',
+    rulesJson: JSON.stringify({
+      placement: { pcb_origin: 'baseline_center', case_origin_mm: [0, 0], rotation_deg: 0, flip_y: false },
+      cavity: { slice_z_mm: [0, 0.5], probe_mm: [0, 0], min_clearance_mm: 0.1 },
+    }, null, 2),
+  },
+};
+
+document.querySelectorAll('[data-custom-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const p = customPresets[btn.dataset.customPreset];
+    if (!p) return;
+    const form = $('customForm');
+    form.elements.oldPath.value = p.oldPath;
+    form.elements.newPath.value = p.newPath;
+    form.elements.stlPath.value = p.stlPath;
+    form.elements.rulesPath.value = p.rulesPath;
+    form.elements.rulesJson.value = p.rulesJson;
+  });
+});
+
+$('btnCustomToAgent').addEventListener('click', () => {
+  const form = $('customForm');
+  $('agentOldPath').value = form.elements.oldPath.value;
+  $('agentNewDir').value = form.elements.newPath.value;
+  $('agentStlPath').value = form.elements.stlPath.value;
+  $('agentRulesPath').value = form.elements.rulesPath.value;
+  switchView('agent');
+  showToast('已将自定义工程路径带入 AI Agent 驾驶舱');
+});
+
+$('customForm').addEventListener('submit', async (evt) => {
+  evt.preventDefault();
+  const fd = new FormData(evt.target);
+  const body = Object.fromEntries(fd.entries());
+  if (!body.rulesJson?.trim()) delete body.rulesJson;
+  try {
+    const res = await fetch('/api/analyze-custom', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error);
+    state.payload = data;
+    state.activeScenarioId = 'custom';
+    state.focusPoint = null;
+    $('activeScenarioTitle').textContent = `自定义工程：${body.newPath.split(/[\\/]/).at(-1)}`;
+    $('compareToggle').classList.add('hidden');
+    $('btnExportHtml').disabled = !data.htmlReport;
+    $('btnExportJson').disabled = false;
+    $('btnHighlightEda').disabled = !(data.markers && data.markers.length);
+    switchView('workbench');
+    renderPayloadView();
+    showToast('自定义工程验收完成');
+  } catch (err) {
+    showToast(`分析失败：${err.message}`);
+  }
+});
+
 // Init
 loadStatus();
+loadProviders();
 loadScenarios();

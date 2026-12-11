@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JLC-PCB-Fit-Agent · 开源硬件改版板壳装配验收与闭环工作台</title>
+  <title>JLC-PCB-Fit-Agent v0.4 · 开源硬件改版板壳装配与智能体驾驶舱</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -20,15 +20,16 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">JLC-PCB-Fit-Agent</div>
+          <div class="brand-title">JLC-PCB-Fit-Agent <span class="ver-chip">v0.4</span></div>
           <div class="brand-sub">嘉立创 EDA 板壳装配验收与安全闭环智能体工作台</div>
         </div>
       </div>
 
       <nav class="nav-tabs" role="tablist">
-        <button class="nav-tab active" data-view="workbench" role="tab">板壳验收与闭环工作台</button>
-        <button class="nav-tab" data-view="custom" role="tab">自定义本地工程</button>
+        <button class="nav-tab active" data-view="workbench" role="tab">板壳验收工作台</button>
+        <button class="nav-tab" data-view="agent" role="tab">AI Agent 驾驶舱</button>
         <button class="nav-tab" data-view="benchmark" role="tab">多模型评测看板</button>
+        <button class="nav-tab" data-view="custom" role="tab">自定义本地工程</button>
       </nav>
 
       <div class="topbar-actions">
@@ -36,8 +37,8 @@
           <span class="dot"></span>
           <span id="edaPillText">探测 JLCEDA CLI...</span>
         </div>
-        <button id="btnExportHtml" class="btn btn-ghost" disabled>导出 HTML 报告</button>
-        <button id="btnExportJson" class="btn btn-primary" disabled>导出 JSON 证据</button>
+        <button id="btnExportHtml" class="btn btn-ghost" disabled>导出 HTML</button>
+        <button id="btnExportJson" class="btn btn-primary" disabled>导出 JSON</button>
       </div>
     </header>
 
@@ -75,10 +76,14 @@
           </div>
         </div>
 
+        <div id="simBanner" class="sim-banner hidden"></div>
+        <div id="sliceStrip" class="slice-strip hidden"></div>
+
         <div class="cad-stage-wrap">
           <div id="cadEmpty" class="cad-empty">
             <p>点击左侧任意实测场景，即可在高精度 CAD 视图中检验板框、外壳多截面内腔、安装孔偏移与三重门禁闭环。</p>
           </div>
+          <div id="dimHud" class="dim-hud hidden"></div>
           <svg id="cadSvg" class="cad-svg" viewBox="-10 -10 20 20" preserveAspectRatio="xMidYMid meet"></svg>
           <div class="cad-hud-bottom">
             <div class="legend">
@@ -87,11 +92,17 @@
               <label class="legend-item"><input type="checkbox" id="layerCandidate" checked /><span class="swatch candidate"></span>新版板框</label>
               <label class="legend-item"><input type="checkbox" id="layerHoles" checked /><span class="swatch hole"></span>安装孔/目标</label>
             </div>
-            <div id="cursorCoords" class="mono-coords">X: 0.000 mm · Y: 0.000 mm</div>
+            <div class="hud-right">
+              <div id="scaleBar" class="scale-bar">
+                <div class="scale-line" id="scaleLine"></div>
+                <span id="scaleLabel">1 mm</span>
+              </div>
+              <div id="cursorCoords" class="mono-coords">X: 0.000 mm · Y: 0.000 mm</div>
+            </div>
           </div>
         </div>
 
-        <!-- Bottom Evidence Strip inside center column -->
+        <!-- Triple Gate Strip -->
         <div class="gates-strip">
           <div class="gate-card" id="gate1Card">
             <div class="gate-head">
@@ -174,12 +185,157 @@
       </aside>
     </main>
 
-    <!-- View 2: Custom Local Project Runner -->
+    <!-- View 2: Live Fit-Agent Cockpit -->
+    <main id="view-agent" class="agent-grid view">
+      <section class="panel agent-config-panel">
+        <div class="panel-header">
+          <h2>AI Agent 任务派发器</h2>
+          <span class="muted-tag">Plan → ReAct → Reflection</span>
+        </div>
+        <div class="preset-bar">
+          <button type="button" class="chip-btn" data-agent-preset="revb">填入 RevB 越界修复</button>
+          <button type="button" class="chip-btn" data-agent-preset="reva">填入 RevA 正常放行</button>
+          <button type="button" class="chip-btn hidden" id="btnPresetCard" data-agent-preset="card">填入卡套灯板 0.8mm 孔偏移</button>
+        </div>
+        <form id="agentForm" class="agent-form">
+          <div class="form-row-2">
+            <label>
+              <span>大模型厂商</span>
+              <select id="agentProvider" name="provider"></select>
+            </label>
+            <label>
+              <span>模型名称（留空用默认）</span>
+              <input id="agentModel" name="model" type="text" placeholder="deterministic-policy-mock-v1" />
+            </label>
+          </div>
+          <div id="agentApiWrap" class="form-row-2 hidden">
+            <label>
+              <span>临时 API Key（可选，仅内存调用不落盘）</span>
+              <input id="agentApiKey" name="apiKey" type="password" autocomplete="off" placeholder="留空则读取对应环境变量" />
+            </label>
+            <label>
+              <span>自定义 Base URL（可选）</span>
+              <input id="agentBaseUrl" name="baseUrl" type="text" placeholder="留空使用厂商默认地址" />
+            </label>
+          </div>
+          <label>
+            <span>自然语言工程指令</span>
+            <textarea id="agentTask" name="task" rows="3" required>请核验新版 PCB 与既有外壳 STL 的固定基准装配余量、安装孔与焊盘锁网；若存在纯机械外扩或非金属化安装孔偏移请在隔离副本中安全修补并完成门禁复验，若涉及铜箔或锁网风险请拒绝强改并输出人工 ECO 清单。</textarea>
+          </label>
+          <label>
+            <span>旧版基线 PCB 路径</span>
+            <input id="agentOldPath" name="oldPath" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevA" required />
+          </label>
+          <label>
+            <span>新版候选 .eprj3 工程目录</span>
+            <input id="agentNewDir" name="newProjectDir" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevB" required />
+          </label>
+          <div class="form-row-2">
+            <label>
+              <span>外壳 STL 路径</span>
+              <input id="agentStlPath" name="stlPath" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\housing.stl" required />
+            </label>
+            <label>
+              <span>规则 JSON 路径</span>
+              <input id="agentRulesPath" name="rulesPath" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\fixed.json" required />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              <span>目标 PCB 成员（多板工程选填）</span>
+              <input id="agentPcbMember" name="newPcbMember" type="text" placeholder="例如 pcb/PCB2.epcb2" />
+            </label>
+            <label class="inline-check">
+              <input id="agentLiveDrc" name="runLiveDrc" type="checkbox" />
+              <span>启用真机 JLCEDA 原生 PCB_Drc（较慢）</span>
+            </label>
+          </div>
+          <div class="agent-actions">
+            <button id="btnRunAgent" type="submit" class="btn btn-primary">启动 Fit-Agent 闭环执行</button>
+            <button id="btnSendToCad" type="button" class="btn btn-accent" disabled>在 CAD 工作台查看叠图</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel agent-cockpit-panel">
+        <div class="panel-header">
+          <div class="viewport-title-group">
+            <h2>智能体实时执行轨迹与约束账本</h2>
+            <span id="agentModelBadge" class="mono-chip">未运行</span>
+          </div>
+          <span id="agentStatusBadge" class="verdict-pill neutral-pill">IDLE</span>
+        </div>
+
+        <div class="cockpit-scroll">
+          <div id="agentSummaryBox" class="summary-banner">
+            选择左侧预设或填入自定义 `.eprj3` 工程，点击「启动 Fit-Agent 闭环执行」即可观测完整的 Plan-and-Solve、ReAct 工具调用、结构化约束账本与 Reflection 门禁保护。
+          </div>
+
+          <div class="cockpit-section">
+            <h3>1. Plan-and-Solve 执行步骤</h3>
+            <div id="agentPlanStepper" class="plan-stepper"></div>
+          </div>
+
+          <div class="cockpit-section">
+            <h3>2. 结构化改版约束账本 (Constraint Ledger)</h3>
+            <div id="agentLedgerGrid" class="ledger-grid"></div>
+          </div>
+
+          <div class="cockpit-section">
+            <h3>3. ReAct 工具调用与 Reflection 反思时间线</h3>
+            <ol id="agentTraceList" class="trace-list"></ol>
+          </div>
+
+          <div class="cockpit-section">
+            <h3>4. 产出的人工 ECO 冲突清单</h3>
+            <div id="agentEcoList" class="eco-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- View 3: Multi-Model Benchmark Matrix -->
+    <main id="view-benchmark" class="benchmark-view view">
+      <div class="bench-header-row">
+        <div>
+          <h2>多厂商大模型同一评测集实测看板</h2>
+          <p class="bench-sub">使用同一作品版本与统一测试集（C1 正常放行 · C2 安全内缩 · C3 安全移孔 · C4 涉铜拦截 · C5 DRC 原子回滚）横向实测各厂商模型兼容度。</p>
+        </div>
+        <div class="bench-runner">
+          <select id="evalProvider" class="compact-select"></select>
+          <input id="evalModel" class="compact-input" type="text" placeholder="模型名（可选）" />
+          <input id="evalApiKey" class="compact-input hidden" type="password" autocomplete="off" placeholder="API Key（可选）" />
+          <button id="btnRunEvalNow" class="btn btn-primary">运行 C1–C5 评测</button>
+          <button id="btnRefreshEval" class="btn btn-ghost">刷新</button>
+        </div>
+      </div>
+
+      <div class="bench-kpis">
+        <div class="panel kpi-box"><span class="kpi-label">已收录评测报告</span><strong id="benchVendors">0</strong></div>
+        <div class="panel kpi-box"><span class="kpi-label">平均综合通过率</span><strong id="benchPassRate">—</strong></div>
+        <div class="panel kpi-box"><span class="kpi-label">高风险零误改拦截率</span><strong id="benchBlockRate">—</strong></div>
+        <div class="panel kpi-box"><span class="kpi-label">原子回滚完整性</span><strong id="benchRollbackRate">—</strong></div>
+      </div>
+
+      <div class="panel bench-table-wrap">
+        <div class="panel-header">
+          <h3>厂商实测对比矩阵（点击任意行展开 C1–C5 逐项核验明细）</h3>
+          <span class="muted-tag">自动读取 benchmarks/results/eval-*.json 与 tmp/eval-*.json</span>
+        </div>
+        <div id="benchContent" class="bench-content"></div>
+      </div>
+    </main>
+
+    <!-- View 4: Custom Local Project Runner -->
     <main id="view-custom" class="custom-view view">
       <div class="panel custom-card">
         <div class="panel-header">
           <h2>自定义本地嘉立创工程板壳验收</h2>
-          <span class="muted-tag">支持 .eprj3 目录 / .epcb2 / .epro2 / 标准版 JSON + .stl</span>
+          <div class="preset-inline">
+            <button type="button" class="chip-btn" data-custom-preset="revb">Pro-Datum RevB</button>
+            <button type="button" class="chip-btn" data-custom-preset="shifted">原点平移</button>
+            <button type="button" class="chip-btn" data-custom-preset="boss">薄凸台壳</button>
+          </div>
         </div>
         <form id="customForm" class="custom-form">
           <label>
@@ -203,35 +359,10 @@
             <textarea name="rulesJson" rows="6" placeholder='{"placement":{"pcb_origin":"baseline_center","case_origin_mm":[0,0],"rotation_deg":0,"flip_y":false},"cavity":{"slice_z_mm":[0],"probe_mm":[0,0],"min_clearance_mm":0.1}}'></textarea>
           </label>
           <div class="form-actions">
-            <button type="submit" class="btn btn-primary">立即分析并在工作台查看</button>
+            <button id="btnCustomToAgent" type="button" class="btn btn-ghost">带入 AI Agent 驾驶舱</button>
+            <button type="submit" class="btn btn-primary">只读快速验收并看叠图</button>
           </div>
         </form>
-      </div>
-    </main>
-
-    <!-- View 3: Multi-Model Benchmark Matrix -->
-    <main id="view-benchmark" class="benchmark-view view">
-      <div class="bench-header-row">
-        <div>
-          <h2>多厂商大模型同一评测集实测看板</h2>
-          <p class="bench-sub">使用同一作品版本与统一测试集（C1 正常放行 · C2 安全内缩 · C3 安全移孔 · C4 涉铜拦截 · C5 DRC 原子回滚）横向实测各厂商模型兼容度。</p>
-        </div>
-        <button id="btnRefreshEval" class="btn btn-ghost">刷新评测数据</button>
-      </div>
-
-      <div class="bench-kpis">
-        <div class="panel kpi-box"><span class="kpi-label">已收录评测报告</span><strong id="benchVendors">0</strong></div>
-        <div class="panel kpi-box"><span class="kpi-label">平均综合通过率</span><strong id="benchPassRate">—</strong></div>
-        <div class="panel kpi-box"><span class="kpi-label">高风险零误改拦截率</span><strong id="benchBlockRate">—</strong></div>
-        <div class="panel kpi-box"><span class="kpi-label">原子回滚完整性</span><strong id="benchRollbackRate">—</strong></div>
-      </div>
-
-      <div class="panel bench-table-wrap">
-        <div class="panel-header">
-          <h3>厂商实测对比矩阵</h3>
-          <span class="muted-tag">自动读取 benchmarks/results/eval-*.json 与 tmp/eval-*.json</span>
-        </div>
-        <div id="benchContent" class="bench-content"></div>
       </div>
     </main>
   </div>

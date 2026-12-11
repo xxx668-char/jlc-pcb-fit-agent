@@ -1,0 +1,96 @@
+# Codex 交接与持续优化指南（v0.4.0）
+
+> 本文档面向接手后续**测试、核心算法增强与真机/多模型评测**的 **Codex CLI** 工程师。
+> 截至 **v0.4.0**，Web 工作台 UI（`packages/ui-dashboard`）与嘉立创 EDA 专业版扩展（`extension` → `jlc-pcb-fit-agent-ext_v0.4.0.eext`）已完成生产级打磨，后续优化请以核心引擎、EDA 桥接与评测为主，并严格遵守下方的接口契约以避免破坏前端。
+
+---
+
+## 1. 仓库与模块总览
+
+仓库根目录：`D:\Antigravity\jlc-pcb-fit-agent`（分支：`main`，**暂未推送远程，待全面测试优化完成后由用户决定推送**）。
+
+| 层级 | 目录 | 职责 | 自动化测试 |
+| :--- | :--- | :--- | :--- |
+| **L1 几何与安全预检** | `packages/core-geometry/` | STL 多截面切片、5 种装配基准、圆孔/焊盘锁网、`.epcb2` 铜箔/器件障碍扫描、白名单无损修补 | `packages/core-geometry/test/core-geometry.test.js`（36 项） |
+| **L2 EDA 桥接与门禁** | `packages/eda-bridge/` | `lceda-pro` CLI 封装、隔离副本克隆、三重门禁（Gate 1 格式 / Gate 2 几何锁网 / Gate 3 原生 `PCB_Drc`）、SHA-256 原子回滚、画布高亮标记 | `packages/eda-bridge/test/eda-bridge.test.js`（27 项） |
+| **L3 智能体编排层** | `packages/fit-agent/` | Hello-Agents 范式（Plan-and-Solve / ReAct / Reflection）、`ConstraintLedger`、8 厂商 OpenAI 兼容客户端、结构化 ECO 与证据包 | `packages/fit-agent/test/fit-agent.test.js`（20 项） |
+| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 4 页签交互工作台（板壳验收 CAD 叠图、AI Agent 驾驶舱、多模型评测看板、自定义本地工程） | `packages/ui-dashboard/test/ui-dashboard.test.js`（10 项） |
+| **L4 EDA 专业版扩展** | `extension/` | 嘉立创 EDA 专业版内置 iframe 扩展（规则可视化编辑器、SVG 缩放平移测量、画布高亮定位、一键原生 DRC） | `npm run ext:build` → `extension/build/dist/jlc-pcb-fit-agent-ext_v0.4.0.eext` |
+| **L4 标准 Skill & 评测** | `skills/jlc-pcb-fit/`、`benchmarks/` | 渐进式披露 `SKILL.md`、`C1`–`C5` 评测套件与公开/本地基准数据 | `benchmarks/eval-suite.mjs` |
+
+> **禁止修改的外部对照目录**：`D:\ptu建模\work\pcb-assembly-acceptance`、`D:\Antigravity\pcb-assembly-acceptance-v0.2.0`、`D:\ptu建模\work\pcb-revision-regression-demo`（仅可只读测试，禁止写入）。
+
+---
+
+## 2. UI 与扩展稳定接口契约（改动后端时请勿破坏）
+
+### 2.1 Web 工作台 REST API（`packages/ui-dashboard/src/server.js`）
+
+| 方法与路径 | 请求体关键字段 | 响应契约关键字段（前端强依赖） |
+| :--- | :--- | :--- |
+| `GET /api/status` | — | `{ ok, version: "0.4.0", project, repoRoot, cardDemoAvailable, eda: { available, connected, bridgeVersion, sessions }, fitAgentReady }` |
+| `GET /api/providers` | — | `{ ok, providers: [{ id, label, baseUrl, apiKeyEnv, defaultModel, requiresApiKey, configured }] }`（**绝不返回明文 `apiKey`**） |
+| `GET /api/scenarios` | — | `{ ok, scenarios: [{ id, group, title, badge, badgeTone, simulated?, simulationNote?, summary, mode, expected }] }` |
+| `POST /api/run-scenario` | `{ scenarioId }` | `{ ok, scenarioId, simulated, simulationNote?, finalStatus, durationMs, beforeAnalysis, afterAnalysis, analysis, repair, trace, ecoItems, markers, markerMeta, htmlReport }` |
+| `POST /api/run-agent` | `{ task, oldPath, newProjectDir, newPcbMember?, stlPath, rulesPath?, rulesJson?, provider, model?, baseUrl?, apiKey?, runLiveDrc? }` | `{ ok, mode: "agent", simulated: false, finalStatus, summary, modelInfo, durationMs, ledger: { plan, constraints, trace, ecoItems, markers }, analysis, beforeAnalysis, afterAnalysis, repair, trace, ecoItems, markers, htmlReport }` |
+| `POST /api/run-eval` | `{ provider, model?, baseUrl?, apiKey?, save? }` | `{ ok, savedFile, report: { schema, provider, model, totalCases, passedCases, passRate, highRiskBlockRate, rollbackIntegrityRate, cases } }` |
+| `GET /api/eval-results` | — | `{ ok, reports: [...] }`（同时兼容单模型 `jlc-pcb-fit-evaluation/v1` 与多模型汇总 `jlc-pcb-fit-evaluation-comparison/v1`） |
+| `POST /api/analyze-custom` | `{ oldPath, newPath, stlPath, rulesPath?, rulesJson? }` | `{ ok, finalStatus, analysis, beforeAnalysis, afterAnalysis: null, obstacleSummary, ecoItems, markers, htmlReport, trace }` |
+| `POST /api/highlight-canvas` | `{ sessionId?, markers }` | `{ ok, sessionId, result }` |
+
+### 2.2 关键内部函数契约
+
+1. **`buildViolationMarkers({ acceptanceResult, conflicts })`**（`packages/eda-bridge/src/markers.js`）
+   - `acceptanceResult` 必须传完整 `{ result, plot }` 对象（不能只传 `.result`），返回 `{ markers, metadata }`。
+2. **`runFitAgent` 严格 DRC 语义**（`packages/fit-agent/src/agent.js`）
+   - 只有当 Gate 1（格式）、Gate 2（几何锁网）与 Gate 3（真机 `PCB_Drc`）**全部通过且未跳过**时，才允许返回 `finalStatus: "repaired"`；若 `runLiveDrc: false` 跳过了真机 DRC，必须返回 `finalStatus: "unknown"` 且 `summary` 提示 `PCB DRC 待验证`（防止将未跑 DRC 的副本误报为完全放行）。
+3. **EDA 扩展浏览器纯净性红线**（`extension/src/panel.js`）
+   - `panel.js` 经 `esbuild` 打包为单文件 `iframe/index.html` 运行在嘉立创浏览器环境中，**严禁**导入 `packages/core-geometry/src/index.js`（其重新导出了含 `node:fs/promises` 的 `node-io.js`）。
+   - 仅允许直接导入 browser-pure 子模块：`core-geometry/src/{acceptance,inputs,report}.js` 与 `eda-bridge/src/{drc,markers}.js`。修改后务必跑 `npm run ext:build` 验证打包通过。
+
+---
+
+## 3. 本机环境与测试注意事项
+
+- **嘉立创 EDA 专业版 CLI**：`D:/Program Files/lceda-pro/lceda-pro.exe`（`JLCEDA Pro 4.1.126.e878aa07`，模式 `HALF_OFFLINE`）。
+  - 注意 PowerShell 直接 `$x = & lceda-pro ...` 抓不到 stdout，请统一通过 Node `execFile`/`execFileSync` 或 `packages/eda-bridge/src/cli-client.js` 调用。
+  - 真实历史 `.epcb2`（如 `PCB2.epcb2`）可能自带遗留 `SCHEMA_REQUIRED` Warning，Gate 1 始终采用 `before` vs `after` 增量对比（0 新增 Error/Warning + 被修补记录 ID 自身 0 问题）。
+- **Codex Windows 沙箱环回限制**：
+  - 在 Codex `workspace-write` 沙箱内，`packages/ui-dashboard/test/ui-dashboard.test.js` 绑定 `127.0.0.1` 随机端口可能被沙箱策略拦截（`ECONNREFUSED` / 超时）。
+  - **沙箱内跑后端测试**：
+    ```powershell
+    node --test packages/core-geometry/test/*.test.js packages/eda-bridge/test/*.test.js packages/fit-agent/test/*.test.js
+    ```
+  - **宿主机或提权后跑全量测试**：
+    ```powershell
+    npm test
+    ```
+
+---
+
+## 4. 后续测试与优化优先级清单（Codex Backlog）
+
+### P0 · 核心算法能力扩展（最高优先级）
+- **支持圆角矩形与一般多边形板框安全内缩**：
+  - 当前 `packages/core-geometry/src/outline-trim.js` + `patcher.js` 对轴对齐矩形板框做了精准内缩，但对带圆角（`ARC`）或异形折线板框（如真实卡套灯板、常见 OSHWHub 圆角板）采取保守 Fail-Closed 拦截。
+  - **目标**：利用 JSTS 向内偏移（inward buffer）结合原 `.epcb2` `POLY` / `ARC` 线段重构，在严格满足涉铜/器件障碍预检与最小圆角半径约束的前提下，扩展对圆角矩形与简单多边形板框的安全修补；无法安全重构时继续保持 Fail-Closed 并输出明确原因。
+  - **验收**：补充圆角板框正向修补与涉铜拦截单测，并在真实卡套灯板副本上跑通三重门禁（含真机 `PCB_Drc`）。
+
+### P1 · 真机闭环与多模型实测
+- **多厂商真实大模型 `C1`–`C5` 评测归档**：
+  - 使用用户提供的真实 API Key（建议至少 3 家不同厂商，如 DeepSeek / Qwen / OpenAI / Gemini / GLM）运行：
+    ```powershell
+    node benchmarks/eval-suite.mjs --provider <vendor> --model <model> --out benchmarks/results/eval-<vendor>.json
+    ```
+  - 跑完后 Web 工作台「多模型评测看板」会自动加载对比数据；同时可排查不同模型在 Tool Calling / 参数格式上的边界容错并强化 `packages/fit-agent/src/llm-client.js`。
+- **固化真机端到端集成测试脚本**：
+  - 将此前临时验证脚本 `tmp/live-eda-e2e-verify.mjs` 整理为正式可复用的 `benchmarks/live-eda-e2e.mjs`（支持 `--project`、`--stl`、`--rules` 参数，自动跳过缺失本地夹具），覆盖：真机 `lceda-pro format validate` + 真机 `eda.pcb_Drc.check` + 副本零污染 + 失败回滚 SHA-256 核验。
+- **调研 `lceda-pro open --headless true` 挂载行为**：
+  - 当前 `4.1.126` 在 `headless: true` 下打开 `.eprj3` 时 `getCurrentProjectInfo()` 偶发未挂载工程树，导致 `cli-client.js` 回退到可见窗口。研究是否可通过等待特定事件或 CLI 参数降低可见窗口闪烁。
+- **在嘉立创 EDA 专业版 GUI 实测 `v0.4.0.eext`**：
+  - 导入 `extension/build/dist/jlc-pcb-fit-agent-ext_v0.4.0.eext`，实测：可视化圆孔规则增删改、导入导出规则 JSON、一键读取当前板框与焊盘网络、SVG 缩放定位、`高亮定位到 PCB 画布`（`generateIndicatorMarkers`）与 `运行原生 DRC`。
+
+### P2 · 工程稳健性与发布前清理
+- **补充多层高密开源板回归夹具**：从 OSHWHub 选取 1–2 个 MIT/Apache 许可的 4 层板工程，验证复杂铺铜/过孔/盲埋孔场景下 `scanPcbObstacles` 的误报与漏报率（确认未知铜图元一律 Fail-Closed）。
+- **依赖安全审计清理**：检查 `npm audit` 中的 `esbuild`（仅 `devDependencies`，不影响运行时与扩展产物）是否有无破坏升级版本，并在 `package.json` 统一版本号至 `0.4.0`。
+- **演示素材准备**：录制 Web 4 页签工作台 + 嘉立创专业版扩展联动演示视频，整理至 `docs/PROPOSAL_SUBMISSION.md`，待用户确认后再创建 GitHub 仓库并推送。

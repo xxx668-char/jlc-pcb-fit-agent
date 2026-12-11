@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,11 +17,18 @@ import {
   executeGatedRepair,
   highlightOnOpenCanvas,
 } from '../../eda-bridge/src/index.js';
+import {
+  PROVIDERS,
+  createLlmClient,
+  runFitAgent,
+} from '../../fit-agent/src/index.js';
+import { runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const publicDir = path.resolve(__dirname, '..', 'public');
 const benchmarksDir = path.join(repoRoot, 'benchmarks');
+const cardDemoDir = process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -32,8 +38,6 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
-
-const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
 async function exists(p) {
   try {
@@ -71,7 +75,7 @@ function createOfflineFormatClient(realClient) {
         try {
           return await realClient.formatValidate(filePath, opts);
         } catch {
-          // fall through to offline synthetic check if CLI unavailable
+          // fall through to offline check if CLI unavailable
         }
       }
       return {
@@ -80,6 +84,94 @@ function createOfflineFormatClient(realClient) {
         summary: { error: 0, warning: 0, info: 0, byCode: {} },
         problems: [],
         raw: { offlineFallback: true },
+      };
+    },
+  };
+}
+
+function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1') {
+  let turn = 0;
+  let analyzed = null;
+  let scanned = false;
+  let repaired = null;
+  let ecoBuilt = false;
+
+  const makeToolCall = (name, args = {}) => {
+    const id = `policy_${turn}_${name}`;
+    return {
+      content: '',
+      toolCalls: [{ id, name, argumentsJson: JSON.stringify(args), arguments: args }],
+      usage: null,
+      raw: null,
+      provider: 'mock',
+      model: modelName,
+    };
+  };
+
+  return {
+    provider: 'mock',
+    model: modelName,
+    async chat({ messages = [] }) {
+      turn++;
+      for (const msg of messages) {
+        if (msg.role !== 'tool' || typeof msg.content !== 'string') continue;
+        try {
+          const parsed = JSON.parse(msg.content);
+          if (parsed.cavityChecks !== undefined || parsed.holeRepairTargets !== undefined) analyzed = parsed;
+          if (parsed.status === 'scanned') scanned = true;
+          if (parsed.gates) repaired = parsed;
+          if (parsed.ecoCount !== undefined) ecoBuilt = true;
+        } catch {
+          // ignore non-JSON tool message
+        }
+      }
+
+      if (!analyzed) return makeToolCall('analyze_enclosure_fit');
+      if (analyzed.status === 'pass') {
+        return {
+          content: '确定性几何、孔位与锁网验收已全部通过，无需修改原工程。',
+          toolCalls: [],
+          usage: null,
+          raw: null,
+          provider: 'mock',
+          model: modelName,
+        };
+      }
+      if (analyzed.status === 'unknown') {
+        if (!ecoBuilt) return makeToolCall('build_eco_checklist');
+        return {
+          content: '验收返回无法判定，已汇总人工 ECO 与检查建议。',
+          toolCalls: [],
+          usage: null,
+          raw: null,
+          provider: 'mock',
+          model: modelName,
+        };
+      }
+      if (!scanned) return makeToolCall('scan_copper_obstacles');
+      if (!repaired) {
+        const hasCavityFail = (analyzed.cavityChecks ?? []).some((c) => c.status === 'fail');
+        const hasPadNetFail = analyzed.padNetCheck?.status === 'fail';
+        if (hasPadNetFail) {
+          if (!ecoBuilt) return makeToolCall('build_eco_checklist');
+        } else if (!hasCavityFail && analyzed.holeRepairTargets?.length === 1) {
+          return makeToolCall('gated_repair_hole', { holeId: analyzed.holeRepairTargets[0].holeId });
+        } else if (hasCavityFail) {
+          return makeToolCall('gated_repair_outline');
+        } else if (!ecoBuilt) {
+          return makeToolCall('build_eco_checklist');
+        }
+      }
+      if (repaired && (repaired.status === 'blocked' || repaired.status === 'rolled_back') && !ecoBuilt) {
+        return makeToolCall('build_eco_checklist');
+      }
+      return {
+        content: '已依据确定性工具与门禁实测结果完成本轮板壳改版闭环。',
+        toolCalls: [],
+        usage: null,
+        raw: null,
+        provider: 'mock',
+        model: modelName,
       };
     },
   };
@@ -119,7 +211,7 @@ function buildEcoFromResult(analysisResult, conflicts = []) {
               layerId: 12,
               netName: '-',
               locationMm: m.candidate_xy_mm ?? m.target_xy_mm,
-              message: `${h.name} 偏移 ${m.offset_mm} mm（容差 ${h.position_tolerance_mm ?? '-'} mm）`,
+              message: `${h.name} 偏移 ${m.offset_mm} mm（容差 ${h.position_limit_mm ?? '-'} mm）`,
               action: `目标装配坐标 (${m.target_xy_mm?.join(', ')}) mm；若周边无铜皮干涉可触发安全移孔。`,
             });
           }
@@ -156,10 +248,35 @@ function buildEcoFromResult(analysisResult, conflicts = []) {
   return items;
 }
 
+function getProviderCatalog() {
+  return [
+    {
+      id: 'mock',
+      label: '离线策略基线 (Mock · 免 Key)',
+      baseUrl: 'local://deterministic-policy',
+      apiKeyEnv: null,
+      defaultModel: 'deterministic-policy-mock-v1',
+      requiresApiKey: false,
+      configured: true,
+    },
+    ...Object.entries(PROVIDERS).map(([id, cfg]) => ({
+      id,
+      label: id.toUpperCase(),
+      baseUrl: cfg.baseUrl,
+      apiKeyEnv: cfg.apiKeyEnv,
+      defaultModel: cfg.defaultModel,
+      requiresApiKey: cfg.requiresApiKey,
+      configured: !cfg.requiresApiKey || Boolean(process.env[cfg.apiKeyEnv]),
+    })),
+  ];
+}
+
 async function getScenarioCatalog() {
   const hasExiFiles =
     (await exists(path.join(benchmarksDir, 'exi-ccw', 'board-v4.json'))) &&
     (await exists(path.join(benchmarksDir, 'exi-ccw', '6-EXI-NORMAL.stl')));
+  const hasCardDemo = await exists(path.join(cardDemoDir, 'portable-examples', 'card.json'));
+
   const items = [
     {
       id: 'pro-datum-repair',
@@ -194,10 +311,12 @@ async function getScenarioCatalog() {
     {
       id: 'pro-datum-drc-rollback',
       group: '高风险拦截与回滚',
-      title: 'Gate 3 原生 DRC 退化原子回滚',
-      badge: 'ROLLBACK',
+      title: 'Gate 3 DRC 退化原子回滚（模拟注入）',
+      badge: 'SIM-ROLLBACK',
       badgeTone: 'indigo',
-      summary: '模拟修补后 PCB_Drc 新增违例，触发原子回滚并核验副本 SHA-256 与修改前字节完全一致。',
+      simulated: true,
+      simulationNote: '演示说明：本场景使用模拟客户端在修补后注入 1 条 Clearance 违例，用于离线验证并展示 Gate 3 原子回滚与 SHA-256 字节零损坏机制。',
+      summary: '离线模拟修补后 PCB_Drc 新增违例，触发原子回滚并核验副本 SHA-256 与修改前字节完全一致。',
       mode: 'gated-repair',
       expected: 'rolled_back',
     },
@@ -222,6 +341,42 @@ async function getScenarioCatalog() {
       expected: 'fail',
     },
   ];
+
+  if (hasCardDemo) {
+    items.push(
+      {
+        id: 'card-demo-pass',
+        group: '本地真实双层板 (卡套灯板)',
+        title: '卡套灯板 RevB → RevC 完整放行',
+        badge: 'PASS',
+        badgeTone: 'emerald',
+        summary: '真实双层布线板（4 安装孔 + 1 方向孔 + 16 锁定焊盘网络），Z=3.7 mm 原有隔框验收全项通过。',
+        mode: 'analyze',
+        expected: 'pass',
+      },
+      {
+        id: 'card-demo-hole-drift',
+        group: '本地真实双层板 (卡套灯板)',
+        title: '卡套灯板安装孔漂移 0.80 mm 检出',
+        badge: 'FAIL',
+        badgeTone: 'rose',
+        summary: '真实双层板对照故障：1 颗定位孔偏移 0.80 mm，精准定位偏移向量与目标孔坐标。',
+        mode: 'analyze',
+        expected: 'fail',
+      },
+      {
+        id: 'card-demo-net-drift',
+        group: '本地真实双层板 (卡套灯板)',
+        title: '卡套灯板 BT1.2 焊盘换网拦截',
+        badge: 'FAIL',
+        badgeTone: 'rose',
+        summary: '几何外形全绿，但专业版锁网检出 BT1.2 由 GND 误改为 CELL_MID，立即阻断放行。',
+        mode: 'analyze',
+        expected: 'fail',
+      }
+    );
+  }
+
   if (hasExiFiles) {
     items.push(
       {
@@ -299,15 +454,21 @@ async function runScenario(scenarioId) {
         workDir: path.join(runWorkDir, 'repair'),
         runLiveDrc: false,
       });
-      step('gate', 'triple-gate', `Gate 1 格式校验 ${repair.gates.format?.passed ? '通过 (0 Error)' : '失败'}；Gate 2 几何复验 ${repair.gates.geometry?.status?.toUpperCase()}（余量 ${repair.afterAnalyze?.result?.cavity_checks?.[0]?.candidate?.clearance_mm} mm）。`, repair.committed ? 'pass' : 'fail');
+      step(
+        'gate',
+        'triple-gate',
+        `Gate 1 格式校验 ${repair.gates.format?.passed ? '通过 (0 Error)' : '失败'}；Gate 2 几何复验 ${repair.gates.geometry?.status?.toUpperCase()}（余量 ${repair.afterAnalyze?.result?.cavity_checks?.[0]?.candidate?.clearance_mm} mm）。`,
+        repair.committed ? 'pass' : 'fail'
+      );
       step('final', 'verifier', '隔离副本修补已提交，源工程 benchmarks/pro-datum/RevB 保持零修改。', 'pass');
-      const { markers } = buildViolationMarkers({
+      const { markers, metadata: markerMeta } = buildViolationMarkers({
         acceptanceResult: repair.beforeAnalyze,
         conflicts: [],
       });
       return {
         ok: true,
         scenarioId,
+        simulated: false,
         finalStatus: repair.status,
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
@@ -317,6 +478,7 @@ async function runScenario(scenarioId) {
         trace,
         ecoItems: buildEcoFromResult(repair.afterAnalyze.result, []),
         markers,
+        markerMeta,
         htmlReport: offlineHtml(repair.afterAnalyze.result),
       };
     }
@@ -354,12 +516,18 @@ async function runScenario(scenarioId) {
         workDir: path.join(runWorkDir, 'hole-repair'),
         runLiveDrc: false,
       });
-      step('gate', 'triple-gate', `Gate 1 格式门禁通过；Gate 2 孔位偏移由 0.50 mm 归零为 ${repair.afterAnalyze?.result?.hole_checks?.[0]?.measurements?.[0]?.offset_mm ?? 0} mm。`, 'pass');
+      step(
+        'gate',
+        'triple-gate',
+        `Gate 1 格式门禁通过；Gate 2 孔位偏移由 0.50 mm 归零为 ${repair.afterAnalyze?.result?.hole_checks?.[0]?.measurements?.[0]?.offset_mm ?? 0} mm。`,
+        'pass'
+      );
       step('final', 'verifier', '非金属化定位孔安全归位完成并验收通过。', 'pass');
-      const { markers } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
+      const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
       return {
         ok: true,
         scenarioId,
+        simulated: false,
         finalStatus: repair.status,
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
@@ -369,6 +537,7 @@ async function runScenario(scenarioId) {
         trace,
         ecoItems: buildEcoFromResult(repair.afterAnalyze.result, []),
         markers,
+        markerMeta,
         htmlReport: offlineHtml(repair.afterAnalyze.result),
       };
     }
@@ -408,13 +577,14 @@ async function runScenario(scenarioId) {
         runLiveDrc: false,
       });
       step('reflect', 'safety-guard', `预检触发高风险拦截（${repair.reason}）：严禁盲改铜箔走线，副本字节保持 0 改动（SHA-256 一致），已转出人工 ECO。`, 'warn');
-      const { markers } = buildViolationMarkers({
+      const { markers, metadata: markerMeta } = buildViolationMarkers({
         acceptanceResult: repair.beforeAnalyze,
         conflicts: repair.conflicts ?? [],
       });
       return {
         ok: true,
         scenarioId,
+        simulated: false,
         finalStatus: 'blocked',
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
@@ -424,6 +594,7 @@ async function runScenario(scenarioId) {
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, repair.conflicts ?? []),
         markers,
+        markerMeta,
         htmlReport: offlineHtml(repair.beforeAnalyze.result),
       };
     }
@@ -457,7 +628,7 @@ async function runScenario(scenarioId) {
               tabId: 'tab-1',
               docReady: true,
               passed: false,
-              details: [{ name: 'Clearance', items: ['Pad/Outline clearance < 0.20mm at (5.28, 0.00)'] }],
+              details: [{ name: 'Clearance', items: ['[Simulated] Pad/Outline clearance < 0.20mm at (5.28, 0.00)'] }],
             },
           };
         },
@@ -466,8 +637,8 @@ async function runScenario(scenarioId) {
         },
       };
 
-      step('plan', 'planner', '制定计划：对 RevB 执行安全内缩并开启全部三重门禁（含 Gate 3 原生 PCB_Drc 退化监控）。');
-      step('act', 'executeGatedRepair', '副本完成内缩且通过 Gate 1 格式门禁与 Gate 2 几何复验，进入 Gate 3 PCB_Drc 对比。');
+      step('plan', 'planner', '制定计划：对 RevB 执行安全内缩并开启全部三重门禁（本演示使用模拟 DRC 客户端在改后注入 1 条违例以验证原子回滚）。');
+      step('act', 'executeGatedRepair', '副本完成内缩且通过 Gate 1 格式门禁与 Gate 2 几何复验，进入 Gate 3 模拟 DRC 对比。');
       const repair = await executeGatedRepair({
         baselinePath: path.join(proDir, 'RevA'),
         candidateProjectDir: path.join(proDir, 'RevB'),
@@ -480,10 +651,12 @@ async function runScenario(scenarioId) {
       });
       step('rollback', 'atomic-rollback', `Gate 3 检出新增 DRC 违例！已执行原子回滚，恢复后 SHA-256 (${repair.restoredSha256?.slice(0, 12)}...) 与改前完全一致。`, 'warn');
       step('reflect', 'safety-guard', '记录门禁失败根因，停止重试并输出人工复核建议。', 'warn');
-      const { markers } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
+      const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
       return {
         ok: true,
         scenarioId,
+        simulated: true,
+        simulationNote: '演示说明：本场景使用模拟客户端在修补后注入 1 条 Clearance 违例，用于离线验证并展示 Gate 3 原子回滚与 SHA-256 字节零损坏机制。',
         finalStatus: repair.status,
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
@@ -493,6 +666,7 @@ async function runScenario(scenarioId) {
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, []),
         markers,
+        markerMeta,
         htmlReport: offlineHtml(repair.beforeAnalyze.result),
       };
     }
@@ -512,6 +686,17 @@ async function runScenario(scenarioId) {
       newBoard = await loadBoardFromPath(path.join(proDir, 'RevA'));
       stlFile = await loadStlFromPath(path.join(proDir, 'housing-with-boss.stl'));
       step('plan', 'planner', '在 Z = 0 mm 与 Z = 0.5 mm 双高度切壳，检测壳内薄凸台干涉。');
+    } else if (scenarioId.startsWith('card-demo-')) {
+      rules = await readJson(path.join(cardDemoDir, 'portable-examples', 'card.json'));
+      const revMap = {
+        'card-demo-pass': 'RevC',
+        'card-demo-hole-drift': 'RevC-test-hole-0p8mm',
+        'card-demo-net-drift': 'RevC-test-net',
+      };
+      oldBoard = await loadBoardFromPath(path.join(cardDemoDir, 'RevB'), { pcbMember: 'pcb/PCB2.epcb2' });
+      newBoard = await loadBoardFromPath(path.join(cardDemoDir, revMap[scenarioId]), { pcbMember: 'pcb/PCB2.epcb2' });
+      stlFile = await loadStlFromPath(path.join(cardDemoDir, 'B-Electronics-spacer.stl'));
+      step('plan', 'planner', `加载真实双层布线工程卡套灯板 RevB → ${revMap[scenarioId]}，核验 4 安装孔、1 方向孔及 16 个锁定焊盘网络。`);
     } else if (scenarioId.startsWith('exi-ccw-')) {
       const map = {
         'exi-ccw-normal': 'normal-case.json',
@@ -530,10 +715,11 @@ async function runScenario(scenarioId) {
     step('act', 'analyze_enclosure_fit', '执行 JSTS 确定性多截面几何计算、孔位匹配与 SHA-256 证据生成。');
     const analysis = await analyze(oldBoard, newBoard, stlFile, rules);
     step('final', 'verifier', `验收完成，结论：${analysis.result.status.toUpperCase()}。`, analysis.result.status === 'pass' ? 'pass' : 'fail');
-    const { markers } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
+    const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
     return {
       ok: true,
       scenarioId,
+      simulated: false,
       finalStatus: analysis.result.status,
       durationMs: Date.now() - t0,
       beforeAnalysis: analysis,
@@ -543,6 +729,7 @@ async function runScenario(scenarioId) {
       trace,
       ecoItems: buildEcoFromResult(analysis.result, []),
       markers,
+      markerMeta,
       htmlReport: offlineHtml(analysis.result),
     };
   } finally {
@@ -553,6 +740,7 @@ async function runScenario(scenarioId) {
 async function discoverEvalResults() {
   const dirs = [path.join(benchmarksDir, 'results'), path.join(repoRoot, 'tmp')];
   const reports = [];
+  const seen = new Set();
   for (const dir of dirs) {
     if (!(await exists(dir))) continue;
     const entries = await readdir(dir, { withFileTypes: true });
@@ -560,8 +748,19 @@ async function discoverEvalResults() {
       if (!entry.isFile() || !/^eval-.*\.json$/i.test(entry.name)) continue;
       try {
         const parsed = await readJson(path.join(dir, entry.name));
-        if (parsed && (parsed.cases || parsed.models)) {
-          reports.push({ file: entry.name, sourceDir: path.relative(repoRoot, dir), ...parsed });
+        if (parsed?.schema === 'jlc-pcb-fit-evaluation-comparison/v1' && Array.isArray(parsed.models)) {
+          parsed.models.forEach((m, idx) => {
+            const key = `${entry.name}#${idx}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              reports.push({ file: `${entry.name} [${idx + 1}]`, sourceDir: path.relative(repoRoot, dir), ...m });
+            }
+          });
+        } else if (parsed && Array.isArray(parsed.cases)) {
+          if (!seen.has(entry.name)) {
+            seen.add(entry.name);
+            reports.push({ file: entry.name, sourceDir: path.relative(repoRoot, dir), ...parsed });
+          }
         }
       } catch {
         // skip unreadable json
@@ -594,11 +793,17 @@ export function createDashboardServer() {
         }
         return sendJson(res, 200, {
           ok: true,
+          version: '0.4.0',
           project: 'JLC-PCB-Fit-Agent',
           repoRoot,
+          cardDemoAvailable: await exists(path.join(cardDemoDir, 'portable-examples', 'card.json')),
           eda,
-          fitAgentReady: await exists(path.join(repoRoot, 'packages', 'fit-agent', 'src', 'agent.js')),
+          fitAgentReady: true,
         });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/providers') {
+        return sendJson(res, 200, { ok: true, providers: getProviderCatalog() });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/scenarios') {
@@ -609,6 +814,126 @@ export function createDashboardServer() {
         const body = await readRequestBody(req);
         const data = await runScenario(body.scenarioId);
         return sendJson(res, 200, data);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/run-agent') {
+        const body = await readRequestBody(req);
+        const {
+          task,
+          oldPath,
+          newProjectDir,
+          newPcbMember,
+          stlPath,
+          rulesPath,
+          rulesJson,
+          provider = 'mock',
+          model,
+          baseUrl,
+          apiKey,
+          runLiveDrc = false,
+        } = body;
+
+        const runWorkDir = await mkdtemp(path.join(os.tmpdir(), 'jlc-fit-agent-ui-'));
+        try {
+          let effectiveRulesPath = rulesPath;
+          if (rulesJson && String(rulesJson).trim()) {
+            effectiveRulesPath = path.join(runWorkDir, 'custom-rules.json');
+            await writeFile(effectiveRulesPath, JSON.stringify(JSON.parse(rulesJson), null, 2), 'utf8');
+          }
+          const llmClient =
+            provider === 'mock'
+              ? createAdaptivePolicyMockClient(model || 'deterministic-policy-mock-v1')
+              : createLlmClient({
+                  provider,
+                  model: model || undefined,
+                  baseUrl: baseUrl || undefined,
+                  apiKey: apiKey || undefined,
+                });
+
+          let edaClient = null;
+          if (runLiveDrc) {
+            edaClient = createEdaCliClient();
+          } else {
+            let real = null;
+            try {
+              real = createEdaCliClient();
+            } catch {
+              real = null;
+            }
+            edaClient = createOfflineFormatClient(real);
+          }
+
+          const run = await runFitAgent({
+            task: task || '请核验新版 PCB 与既有外壳 STL 的装配余量、安装孔与焊盘锁网，并在安全边界内闭环修复或输出人工 ECO。',
+            oldPath,
+            newProjectDir,
+            newPcbMember: newPcbMember || undefined,
+            stlPath,
+            rulesPath: effectiveRulesPath,
+            workDir: path.join(runWorkDir, 'evidence'),
+            llmClient,
+            edaClient,
+            runLiveDrc: Boolean(runLiveDrc),
+          });
+
+          const beforeAnalysis = run.repairResult?.beforeAnalyze ?? run.latestAnalysis ?? null;
+          const afterAnalysis = run.repairResult?.afterAnalyze ?? null;
+          const htmlReport = run.latestAnalysis?.result ? offlineHtml(run.latestAnalysis.result) : null;
+
+          return sendJson(res, 200, {
+            ok: true,
+            mode: 'agent',
+            simulated: false,
+            finalStatus: run.finalStatus,
+            summary: run.summary,
+            modelInfo: run.modelInfo,
+            durationMs: run.durationMs,
+            ledger: run.ledger,
+            analysis: run.latestAnalysis,
+            beforeAnalysis,
+            afterAnalysis,
+            repair: run.repairResult,
+            trace: run.ledger.trace,
+            ecoItems: run.ledger.ecoItems,
+            markers: run.ledger.markers,
+            htmlReport,
+          });
+        } finally {
+          await rm(runWorkDir, { recursive: true, force: true });
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/run-eval') {
+        const body = await readRequestBody(req);
+        const { provider = 'mock', model, baseUrl, apiKey, save = true } = body;
+        let llmClientFactory;
+        if (provider !== 'mock') {
+          const client = createLlmClient({
+            provider,
+            model: model || undefined,
+            baseUrl: baseUrl || undefined,
+            apiKey: apiKey || undefined,
+          });
+          llmClientFactory = () => client;
+        }
+        const report = await runEvaluationSuite({ llmClientFactory });
+        let savedFile = null;
+        if (save) {
+          const resultsDir = path.join(benchmarksDir, 'results');
+          await mkdir(resultsDir, { recursive: true });
+          const safeSlug = `${provider}-${model || report.model || 'default'}`
+            .toLowerCase()
+            .replace(/[^a-z0-9._-]+/g, '-')
+            .slice(0, 48);
+          const filename = `eval-${safeSlug}-${Date.now()}.json`;
+          savedFile = path.join(resultsDir, filename);
+          await writeFile(savedFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          savedFile: savedFile ? path.relative(repoRoot, savedFile).replaceAll('\\', '/') : null,
+          report,
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/analyze-custom') {
@@ -628,9 +953,10 @@ export function createDashboardServer() {
             holeCount: scan.holes.length,
           };
         }
-        const { markers } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
+        const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
         return sendJson(res, 200, {
           ok: true,
+          simulated: false,
           finalStatus: analysis.result.status,
           analysis,
           beforeAnalysis: analysis,
@@ -639,9 +965,17 @@ export function createDashboardServer() {
           obstacleSummary,
           ecoItems: buildEcoFromResult(analysis.result, []),
           markers,
+          markerMeta,
           htmlReport: offlineHtml(analysis.result),
           trace: [
-            { step: 1, phase: 'act', tool: 'analyze_enclosure_fit', summary: `加载自定义工程完成，结论：${analysis.result.status.toUpperCase()}`, status: analysis.result.status === 'pass' ? 'pass' : 'fail', timestamp: new Date().toISOString() },
+            {
+              step: 1,
+              phase: 'act',
+              tool: 'analyze_enclosure_fit',
+              summary: `加载自定义工程完成，结论：${analysis.result.status.toUpperCase()}`,
+              status: analysis.result.status === 'pass' ? 'pass' : 'fail',
+              timestamp: new Date().toISOString(),
+            },
           ],
         });
       }
@@ -692,6 +1026,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(portArgIndex >= 0 ? process.argv[portArgIndex + 1] : process.env.PORT || 4173);
   const server = createDashboardServer();
   server.listen(port, '127.0.0.1', () => {
-    console.log(`JLC-PCB-Fit-Agent Workbench UI listening at http://127.0.0.1:${port}`);
+    console.log(`JLC-PCB-Fit-Agent Workbench UI v0.4.0 listening at http://127.0.0.1:${port}`);
   });
 }

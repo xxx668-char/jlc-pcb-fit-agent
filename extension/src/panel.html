@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JLC-PCB-Fit · 板壳装配验收与门禁工作台</title>
+  <title>JLC-PCB-Fit v0.4 · 板壳装配验收与门禁工作台</title>
   <!-- BUILD_STYLE -->
 </head>
 <body>
@@ -12,13 +12,13 @@
       <div class="ext-brand">
         <span class="ext-logo">FIT</span>
         <div>
-          <div class="ext-title">JLC-PCB-Fit · 板壳装配验收与画布门禁</div>
-          <div class="ext-sub">支持 .eprj3 / .epcb2 / .epro2 / 标准版 JSON + 外壳 STL · 确定性多截面验收与画布高亮</div>
+          <div class="ext-title">JLC-PCB-Fit · 板壳装配验收与画布门禁 <span class="ver-tag">v0.4</span></div>
+          <div class="ext-sub">支持 .eprj3 / .epcb2 / .epro2 / 标准版 JSON + 外壳 STL · 圆孔规则 · 画布高亮定位 · 原生 DRC</div>
         </div>
       </div>
       <div class="ext-actions">
         <button id="btnRunDrc" class="btn btn-ghost" title="调用当前打开 PCB 的原生 PCB_Drc.check">原生 DRC 核验</button>
-        <button id="btnHighlight" class="btn btn-accent" disabled title="在当前 PCB 画布生成无损红色高亮并缩放定位">画布高亮定位</button>
+        <button id="btnHighlight" class="btn btn-accent" disabled title="在当前 PCB 画布生成全部无损红色高亮并缩放定位">画布高亮定位</button>
         <button id="btnClearMarkers" class="btn btn-ghost" title="移除画布上的全部指示标记">清标记</button>
         <button id="btnSaveHtml" class="btn btn-ghost" disabled>保存 HTML</button>
         <button id="btnSaveJson" class="btn btn-primary" disabled>保存 JSON</button>
@@ -29,9 +29,9 @@
       <!-- Left Inputs & Rules -->
       <section class="card form-col">
         <div class="card-head">
-          <h2>1. 工程与外壳输入</h2>
+          <h2>1. 工程输入与验收规则</h2>
           <div class="inline-actions">
-            <label class="mini-btn">导入规则 JSON<input id="inputImportRules" type="file" accept=".json" hidden /></label>
+            <label class="mini-btn">导入规则<input id="inputImportRules" type="file" accept=".json" hidden /></label>
             <button id="btnExportRules" class="mini-btn" type="button">导出规则</button>
           </div>
         </div>
@@ -100,17 +100,28 @@
               <input id="padPins" type="text" placeholder="U1.3, BT1.2" />
             </label>
           </div>
+
+          <hr class="sep" />
+
+          <!-- Visual Circular Hole Rules Editor -->
+          <div class="field-group">
+            <div class="field-head-row">
+              <span class="field-label">圆孔与定位孔规则 (<span id="holeRuleCount">0</span>)</span>
+              <button id="btnAddHoleRule" class="mini-btn accent-mini" type="button">+ 添加圆孔规则</button>
+            </div>
+            <div id="holeRulesContainer" class="hole-rules-list"></div>
+          </div>
         </div>
         <div class="card-foot">
           <button id="btnAnalyze" class="btn btn-primary full-btn" type="button">生成板壳验收报告</button>
         </div>
       </section>
 
-      <!-- Right Interactive CAD & Result Inspector -->
+      <!-- Right Interactive CAD & Structured Inspector -->
       <section class="card result-col">
         <div class="card-head">
           <div class="head-left">
-            <h2>2. 截面叠图与门禁结论</h2>
+            <h2>2. 截面叠图与门禁明细</h2>
             <span id="verdictBadge" class="pill neutral">待验收</span>
             <span id="drcBadge" class="pill neutral">DRC 未测</span>
           </div>
@@ -123,12 +134,19 @@
 
         <div class="cad-box">
           <div id="cadPlaceholder" class="cad-placeholder">选择新旧 PCB 与外壳 STL 后点击「生成板壳验收报告」</div>
+          <div id="extDimHud" class="ext-dim-hud hidden"></div>
           <svg id="extSvg" class="ext-svg" viewBox="-10 -10 20 20"></svg>
-          <div class="cad-legend">
-            <span><i class="dot cavity"></i>外壳内腔</span>
-            <span><i class="dot baseline"></i>旧版板框</span>
-            <span><i class="dot candidate"></i>新版板框</span>
-            <span><i class="dot hole"></i>安装孔</span>
+          <div class="cad-hud-row">
+            <div class="cad-legend">
+              <span><i class="dot cavity"></i>外壳内腔</span>
+              <span><i class="dot baseline"></i>旧版板框</span>
+              <span><i class="dot candidate"></i>新版板框</span>
+              <span><i class="dot hole"></i>安装孔</span>
+            </div>
+            <div class="cad-hud-right">
+              <div class="ext-scale-bar"><span id="extScaleLine" class="ext-scale-line"></span><span id="extScaleLabel">1 mm</span></div>
+              <div id="extCursor" class="ext-cursor">X: 0.000 · Y: 0.000 mm</div>
+            </div>
           </div>
         </div>
 
@@ -139,7 +157,24 @@
           <div class="metric"><span>焊盘锁网</span><strong id="mNets">—</strong></div>
         </div>
 
-        <div id="detailBox" class="detail-box">等待执行验收...</div>
+        <div class="ext-tabs">
+          <button class="ext-tab active" data-tab="details" type="button">验收明细与定位</button>
+          <button class="ext-tab" data-tab="fingerprints" type="button">工程指纹 (SHA-256)</button>
+          <button class="ext-tab" data-tab="raw" type="button">原始 JSON</button>
+          <button id="btnCopyJson" class="mini-btn copy-btn hidden" type="button">复制 JSON</button>
+        </div>
+
+        <div class="ext-tab-body">
+          <div id="tab-details" class="ext-pane active">
+            <div class="empty-msg">尚未运行验收。完成后将按截面余量、安装孔偏移与锁定焊盘分表展示，并支持逐项定位到视图或嘉立创画布。</div>
+          </div>
+          <div id="tab-fingerprints" class="ext-pane">
+            <div class="empty-msg">尚未生成输入 SHA-256 证据指纹。</div>
+          </div>
+          <div id="tab-raw" class="ext-pane">
+            <pre id="detailBox" class="raw-pre">等待执行验收...</pre>
+          </div>
+        </div>
       </section>
     </main>
   </div>
