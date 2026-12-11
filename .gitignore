@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+__pycache__/
+.venv/
+
+# Build & Package Outputs
+build/dist/
+dist/
+*.eext
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Temporary & Runtime Artifacts
+tmp/
+.tmp/
+*.log
+
+# Large upstream TAPR OHL files for EXI-CCW (keep sources.json, rule configs, README, LICENSE tracked)
+benchmarks/exi-ccw/*.stl
+benchmarks/exi-ccw/board-*.json
