@@ -1,0 +1,34 @@
+{
+  "case_stl": "EXI-6-FINAL.stl",
+  "outline_join_tolerance_mm": 0.15,
+  "placement": {
+    "pcb_origin": "outline_center",
+    "case_origin_mm": [
+      0,
+      0
+    ],
+    "rotation_deg": 0,
+    "flip_y": true
+  },
+  "cavity": {
+    "slice_z_mm": [
+      -0.6,
+      0.2,
+      0.8
+    ],
+    "probe_mm": [
+      0,
+      0
+    ],
+    "min_clearance_mm": 0.1
+  },
+  "holes": [
+    {
+      "name": "直径 4 mm 非金属化孔",
+      "reference": "count",
+      "count": 1,
+      "pcb_diameter_mm": 4.0,
+      "diameter_tolerance_mm": 0.02
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "case_stl": "housing.stl",
+  "placement": {
+    "pcb_origin": "datum_points",
+    "baseline_datum_mm": [0, 0],
+    "candidate_datum_mm": [12, -7],
+    "case_origin_mm": [0, 0],
+    "rotation_deg": 0,
+    "flip_y": false
+  },
+  "cavity": { "slice_z_mm": [0], "probe_mm": [0, 0], "min_clearance_mm": 0.10 },
+  "holes": [{
+    "name": "定位孔",
+    "reference": "baseline",
+    "count": 1,
+    "pcb_diameter_mm": 1,
+    "diameter_tolerance_mm": 0.01,
+    "position_tolerance_mm": 0.01
+  }],
+  "lock_professional_pad_nets": false
+}

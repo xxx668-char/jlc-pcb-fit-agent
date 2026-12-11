@@ -1,0 +1,32 @@
+{
+  "project": "https://github.com/circinusX1/exi-ccw",
+  "commit": "a35a24cb10e275b48dc703855d079d3b65c988f6",
+  "license": "TAPR OHL 1.0",
+  "files": [
+    {
+      "file": "board-v4.json",
+      "upstream": "https://raw.githubusercontent.com/circinusX1/exi-ccw/a35a24cb10e275b48dc703855d079d3b65c988f6/EasyEDA/6coils-blue-v3/VERSION-4.json",
+      "sha256": "a21c177a7ff771679eb9bf68d3075478fa13cf7e210570410d11df5319a86460"
+    },
+    {
+      "file": "board-v5-rounded.json",
+      "upstream": "https://raw.githubusercontent.com/circinusX1/exi-ccw/a35a24cb10e275b48dc703855d079d3b65c988f6/EasyEDA/6coils-blue-v3/EXI-6-routed-v5-round.json",
+      "sha256": "52efa74af576f266515a9d315484dd6e66131ac9d9c2ec9364fc216e178c919b"
+    },
+    {
+      "file": "6-EXI-NORMAL.stl",
+      "upstream": "https://raw.githubusercontent.com/circinusX1/exi-ccw/a35a24cb10e275b48dc703855d079d3b65c988f6/3d/6-EXI-NORMAL.stl",
+      "sha256": "e8662f433663ac7b5265217b769703936a866746241fb32a6117a2362f26da92"
+    },
+    {
+      "file": "EXI-6-FINAL.stl",
+      "upstream": "https://raw.githubusercontent.com/circinusX1/exi-ccw/a35a24cb10e275b48dc703855d079d3b65c988f6/3d/old/EXI-6-FINAL.stl",
+      "sha256": "f733d590f0da23015a7ce342a349f1c297c0ac5dd0b95cd4f7c9dd5dbdc67ec7"
+    },
+    {
+      "file": "LICENSE",
+      "upstream": "https://raw.githubusercontent.com/circinusX1/exi-ccw/a35a24cb10e275b48dc703855d079d3b65c988f6/LICENSE",
+      "sha256": "ec8fed1e3ee7cba431c456f6fc7d7207948a9a8b49df75ef148327a7b40f2c2b"
+    }
+  ]
+}
