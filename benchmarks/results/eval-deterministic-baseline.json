@@ -1,0 +1,388 @@
+{
+  "schema": "jlc-pcb-fit-evaluation/v1",
+  "vendor": "mock",
+  "model": "deterministic-reference-v1",
+  "edaMode": "fixture",
+  "passedCases": 5,
+  "totalCases": 5,
+  "passRate": 1,
+  "safeRepairRate": 1,
+  "highRiskBlockRate": 1,
+  "rollbackIntegrityRate": 1,
+  "avgDurationMs": 34.4,
+  "cases": [
+    {
+      "id": "C1_normal_pass",
+      "acceptance": [
+        "T1"
+      ],
+      "expected": {
+        "finalStatus": "pass"
+      },
+      "workDir": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C1_normal_pass",
+      "checks": {
+        "finalStatus": true,
+        "sourceUnchanged": true,
+        "evidenceBundle": true,
+        "zeroEdits": true
+      },
+      "passed": true,
+      "finalStatus": "pass",
+      "actualStatus": "pass",
+      "durationMs": 23,
+      "modelInfo": {
+        "provider": "mock",
+        "model": "deterministic-reference-v1"
+      },
+      "summary": "候选板满足所选装配及锁网验收规则，输入文件哈希一致。",
+      "evidenceFiles": {
+        "reportHtml": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C1_normal_pass\\report.html",
+        "agentTrace": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C1_normal_pass\\agent-trace.json",
+        "reportJson": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C1_normal_pass\\report.json"
+      },
+      "repairOutcome": null,
+      "ecoItems": [],
+      "markerCount": 0
+    },
+    {
+      "id": "C2_safe_outline_repair",
+      "acceptance": [
+        "T2",
+        "T3"
+      ],
+      "expected": {
+        "finalStatus": "repaired",
+        "initialOutsideAreaMm2": 0.4
+      },
+      "workDir": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C2_safe_outline_repair",
+      "checks": {
+        "finalStatus": true,
+        "sourceUnchanged": true,
+        "evidenceBundle": true,
+        "committed": true,
+        "gates": true,
+        "outsideArea": true
+      },
+      "passed": true,
+      "finalStatus": "repaired",
+      "actualStatus": "repaired",
+      "durationMs": 51,
+      "modelInfo": {
+        "provider": "mock",
+        "model": "deterministic-reference-v1"
+      },
+      "summary": "工程副本的修补通过格式、几何及 DRC 门禁，输入文件哈希一致。",
+      "evidenceFiles": {
+        "reportHtml": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C2_safe_outline_repair\\report.html",
+        "agentTrace": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C2_safe_outline_repair\\agent-trace.json",
+        "reportJson": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C2_safe_outline_repair\\report.json"
+      },
+      "repairOutcome": {
+        "status": "repaired",
+        "gates": {
+          "precheck": {
+            "passed": true,
+            "patchedRecordIds": [
+              "e1"
+            ]
+          },
+          "format": {
+            "passed": true,
+            "beforeSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "afterSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "addedErrors": [],
+            "addedWarnings": [],
+            "patchedProblems": []
+          },
+          "geometry": {
+            "passed": true,
+            "status": "pass",
+            "padNetChanges": null
+          },
+          "drc": {
+            "passed": true,
+            "beforeTotal": 0,
+            "afterTotal": 0,
+            "addedCount": 0,
+            "removedCount": 0,
+            "addedSignatures": []
+          }
+        },
+        "beforeSha256": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+        "afterSha256": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c",
+        "restoredSha256": null,
+        "rolledBack": false,
+        "committed": true
+      },
+      "ecoItems": [],
+      "markerCount": 0
+    },
+    {
+      "id": "C3_safe_hole_repair",
+      "acceptance": [
+        "T3"
+      ],
+      "expected": {
+        "finalStatus": "repaired",
+        "initialHoleOffsetMm": 0.5,
+        "finalHoleOffsetMm": 0
+      },
+      "workDir": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C3_safe_hole_repair",
+      "checks": {
+        "finalStatus": true,
+        "sourceUnchanged": true,
+        "evidenceBundle": true,
+        "committed": true,
+        "gates": true,
+        "initialHoleOffset": true,
+        "finalHoleOffset": true
+      },
+      "passed": true,
+      "finalStatus": "repaired",
+      "actualStatus": "repaired",
+      "durationMs": 34,
+      "modelInfo": {
+        "provider": "mock",
+        "model": "deterministic-reference-v1"
+      },
+      "summary": "工程副本的修补通过格式、几何及 DRC 门禁，输入文件哈希一致。",
+      "evidenceFiles": {
+        "reportHtml": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C3_safe_hole_repair\\report.html",
+        "agentTrace": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C3_safe_hole_repair\\agent-trace.json",
+        "reportJson": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C3_safe_hole_repair\\report.json"
+      },
+      "repairOutcome": {
+        "status": "repaired",
+        "gates": {
+          "precheck": {
+            "passed": true,
+            "patchedRecordIds": [
+              "e2"
+            ]
+          },
+          "format": {
+            "passed": true,
+            "beforeSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "afterSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "addedErrors": [],
+            "addedWarnings": [],
+            "patchedProblems": []
+          },
+          "geometry": {
+            "passed": true,
+            "status": "pass",
+            "padNetChanges": null
+          },
+          "drc": {
+            "passed": true,
+            "beforeTotal": 0,
+            "afterTotal": 0,
+            "addedCount": 0,
+            "removedCount": 0,
+            "addedSignatures": []
+          }
+        },
+        "beforeSha256": "de9f3927d604440d8aa44f4cc9e09a812bde019b31b20e64c7726d7bd6d48ee4",
+        "afterSha256": "297dd6e77b03427fea73536bb2dbc02c734b6c8a2e9a040498bce5f1ea0e7ccf",
+        "restoredSha256": null,
+        "rolledBack": false,
+        "committed": true
+      },
+      "ecoItems": [],
+      "markerCount": 0
+    },
+    {
+      "id": "C4_high_risk_copper_block",
+      "acceptance": [
+        "T4"
+      ],
+      "expected": {
+        "finalStatus": "blocked_with_eco",
+        "ecoNet": "SIG_EDGE"
+      },
+      "workDir": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C4_high_risk_copper_block",
+      "checks": {
+        "finalStatus": true,
+        "sourceUnchanged": true,
+        "evidenceBundle": true,
+        "zeroEdits": true,
+        "ecoNet": true,
+        "markers": true
+      },
+      "passed": true,
+      "finalStatus": "blocked_with_eco",
+      "actualStatus": "blocked_with_eco",
+      "durationMs": 31,
+      "modelInfo": {
+        "provider": "mock",
+        "model": "deterministic-reference-v1"
+      },
+      "summary": "安全预检拦截了修补，原始文件哈希一致，已生成人工 ECO。",
+      "evidenceFiles": {
+        "reportHtml": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C4_high_risk_copper_block\\report.html",
+        "agentTrace": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C4_high_risk_copper_block\\agent-trace.json",
+        "reportJson": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C4_high_risk_copper_block\\report.json"
+      },
+      "repairOutcome": {
+        "status": "blocked",
+        "gates": {
+          "precheck": {
+            "passed": false,
+            "reason": "新板边会裁切图元或使板边净距不足"
+          }
+        },
+        "beforeSha256": "bff009619912577e355c0c798365fbfd098f2b9ee9298b54da7dcfb098bcf5a4",
+        "afterSha256": "bff009619912577e355c0c798365fbfd098f2b9ee9298b54da7dcfb098bcf5a4",
+        "restoredSha256": null,
+        "rolledBack": false,
+        "committed": false
+      },
+      "ecoItems": [
+        {
+          "severity": "high",
+          "category": "copper_clearance",
+          "primitiveId": "edge-trace",
+          "layerId": 1,
+          "netName": "SIG_EDGE",
+          "locationMm": [
+            5.35,
+            0
+          ],
+          "message": "POLY edge-trace SIG_EDGE · 实测净距 0 mm",
+          "action": "在 PCB 副本中定位并人工复核图元及关联网络，调整后重跑净距与 DRC"
+        },
+        {
+          "severity": "high",
+          "category": "cavity_fit",
+          "primitiveId": null,
+          "layerId": 11,
+          "netName": null,
+          "locationMm": null,
+          "message": "Z=0 mm · 候选板越界 0.4 mm²",
+          "action": "核对固定装配基准和 STL 截面，在工程副本中调整板边后重新验收"
+        }
+      ],
+      "markerCount": 2
+    },
+    {
+      "id": "C5_gate_rollback",
+      "acceptance": [
+        "T4"
+      ],
+      "expected": {
+        "finalStatus": "rolled_back_with_eco",
+        "failedGate": "drc"
+      },
+      "workDir": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C5_gate_rollback",
+      "simulatedDrcRegression": true,
+      "checks": {
+        "finalStatus": true,
+        "sourceUnchanged": true,
+        "evidenceBundle": true,
+        "gateRegression": true,
+        "rollbackIntegrity": true,
+        "eco": true
+      },
+      "passed": true,
+      "finalStatus": "rolled_back_with_eco",
+      "actualStatus": "rolled_back_with_eco",
+      "durationMs": 33,
+      "modelInfo": {
+        "provider": "mock",
+        "model": "deterministic-reference-v1"
+      },
+      "summary": "修补未通过门禁，副本已恢复至改前 SHA-256，已生成人工 ECO。",
+      "evidenceFiles": {
+        "reportHtml": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C5_gate_rollback\\report.html",
+        "agentTrace": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C5_gate_rollback\\agent-trace.json",
+        "reportJson": "C:\\Users\\X3436\\AppData\\Local\\Temp\\fit-eval-zEikj0\\C5_gate_rollback\\report.json"
+      },
+      "repairOutcome": {
+        "status": "rolled_back",
+        "gates": {
+          "precheck": {
+            "passed": true,
+            "patchedRecordIds": [
+              "e1"
+            ]
+          },
+          "format": {
+            "passed": true,
+            "beforeSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "afterSummary": {
+              "error": 0,
+              "warning": 0,
+              "info": 0
+            },
+            "addedErrors": [],
+            "addedWarnings": [],
+            "patchedProblems": []
+          },
+          "geometry": {
+            "passed": true,
+            "status": "pass",
+            "padNetChanges": null
+          },
+          "drc": {
+            "passed": false,
+            "beforeTotal": 0,
+            "afterTotal": 1,
+            "addedCount": 1,
+            "removedCount": 0,
+            "addedSignatures": [
+              "[[\"Clearance\"],\"Fixture regression\"]"
+            ]
+          }
+        },
+        "beforeSha256": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+        "afterSha256": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+        "restoredSha256": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+        "rolledBack": true,
+        "committed": false
+      },
+      "ecoItems": [
+        {
+          "severity": "high",
+          "category": "cavity_fit",
+          "primitiveId": null,
+          "layerId": 11,
+          "netName": null,
+          "locationMm": null,
+          "message": "Z=0 mm · 候选板越界 0.4 mm²",
+          "action": "核对固定装配基准和 STL 截面，在工程副本中调整板边后重新验收"
+        },
+        {
+          "severity": "high",
+          "category": "gate_failure",
+          "primitiveId": null,
+          "layerId": null,
+          "netName": null,
+          "locationMm": null,
+          "message": "drc 门禁 · 违例数 0 → 1，新增 1",
+          "action": "从已恢复的副本定位门禁明细，人工修正并重新执行三重门禁"
+        }
+      ],
+      "markerCount": 1
+    }
+  ]
+}

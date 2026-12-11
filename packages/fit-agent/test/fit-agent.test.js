@@ -1,0 +1,423 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { mergeEvaluationReports, runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
+import { createProjectCopy } from '../../eda-bridge/src/index.js';
+import { PROVIDERS, createConstraintLedger, createFitToolRegistry, createLlmClient, createMockLlmClient, runFitAgent } from '../src/index.js';
+
+const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const fixture = path.join(repo, 'benchmarks', 'pro-datum');
+const agentCli = path.join(repo, 'packages', 'fit-agent', 'src', 'cli.js');
+const evalCli = path.join(repo, 'benchmarks', 'eval-suite.mjs');
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const readJson = async (filename) => JSON.parse(await readFile(filename, 'utf8'));
+const exec = promisify(execFile);
+const pcbMember = 'pcb/PCB1.epcb2';
+const call = (name, args = {}) => ({ name, arguments: args });
+const turn = (...toolCalls) => ({ toolCalls });
+const cleanFormat = () => ({ ok: true, valueOk: true, summary: { error: 0, warning: 0, info: 0 }, problems: [] });
+const inputs = (candidate = 'RevA') => ({
+  task: '验收固定基准下的候选板', oldPath: path.join(fixture, 'RevA'), newProjectDir: path.join(fixture, candidate),
+  newPcbMember: pcbMember, stlPath: path.join(fixture, 'housing.stl'), rulesPath: path.join(fixture, 'fixed.json'),
+});
+
+async function temp(t) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'fit-agent-test-'));
+  const relative = path.relative(path.resolve(tmpdir()), path.resolve(directory));
+  assert.match(relative, /^fit-agent-test-[^/\\]+$/);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and model identity', async () => {
+  const raw = {
+    model: 'resolved-model',
+    usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    choices: [{ message: { content: null, tool_calls: [
+      { id: 't1', type: 'function', function: { name: 'gated_repair_hole', arguments: '{ "holeId": "e2" }' } },
+      { id: 't2', type: 'function', function: { name: 'analyze_enclosure_fit', arguments: '{}' } },
+    ] } }],
+  };
+  const messages = [{ role: 'user', content: 'inspect' }];
+  const tools = createFitToolRegistry(inputs()).listSchemas();
+  assert.equal(tools.length, 6);
+  const llm = createLlmClient({
+    provider: 'deepseek', model: 'pinned-model', apiKey: 'mock-token', baseUrl: 'https://example.test/compatible/v1/',
+    fetchImpl: async (url, request) => {
+      assert.equal(url, 'https://example.test/compatible/v1/chat/completions');
+      assert.equal(request.method, 'POST');
+      assert.equal(request.headers.Authorization, 'Bearer mock-token');
+      assert.equal(request.headers['Content-Type'], 'application/json');
+      assert.equal(request.signal.aborted, false);
+      assert.deepEqual(JSON.parse(request.body), { model: 'pinned-model', messages, tools });
+      return Response.json(raw);
+    },
+  });
+  assert.deepEqual(await llm.chat({ messages, tools }), {
+    content: '', provider: 'deepseek', model: raw.model, usage: raw.usage, raw,
+    toolCalls: [
+      { id: 't1', name: 'gated_repair_hole', argumentsJson: '{ "holeId": "e2" }', arguments: { holeId: 'e2' } },
+      { id: 't2', name: 'analyze_enclosure_fit', argumentsJson: '{}', arguments: {} },
+    ],
+  });
+});
+
+test('chat rejects HTTP errors, invalid response JSON and illegal function arguments', async () => {
+  const chat = (fetchImpl) => createLlmClient({ provider: 'openai', apiKey: 'fake-key', fetchImpl }).chat({ messages: [] });
+  await assert.rejects(chat(async () => new Response('upstream error fake-key', { status: 429 })),
+    (error) => error.code === 'HTTP_ERROR' && error.status === 429 && !error.message.includes('fake-key'));
+  await assert.rejects(chat(async () => { throw new Error('socket error'); }), { code: 'NETWORK_ERROR' });
+  await assert.rejects(chat(async () => new Response('not JSON')), { code: 'INVALID_RESPONSE' });
+  await assert.rejects(chat(async () => Response.json({ choices: [] })), { code: 'INVALID_RESPONSE' });
+  for (const args of ['{"bad":', 'null', '[]', '2']) {
+    const raw = { choices: [{ message: { tool_calls: [{ id: 't1', function: { name: 'scan', arguments: args } }] } }] };
+    await assert.rejects(chat(async () => Response.json(raw)), { code: 'INVALID_TOOL_ARGUMENTS' });
+  }
+});
+
+test('chat times out and aborts both fetch and response body reads', async () => {
+  for (const phase of ['fetch', 'body']) {
+    let signal;
+    const pending = new Promise(() => {});
+    const client = createLlmClient({
+      provider: 'ollama', timeoutMs: 15,
+      fetchImpl: (_url, request) => {
+        signal = request.signal;
+        return phase === 'fetch' ? pending : { ok: true, json: () => pending };
+      },
+    });
+    await assert.rejects(client.chat({ messages: [] }), { code: 'TIMEOUT' });
+    assert.equal(signal.aborted, true);
+  }
+});
+
+test('mock chat is deterministic, supplies turn context and detects exhausted playback', async () => {
+  const client = createMockLlmClient([({ messages }) => turn(call('scan_copper_obstacles', { n: messages.length })),
+    { content: 'finished' }], { provider: 'fixture', model: 'test-model' });
+  const result = await client.chat({ messages: [{ role: 'user', content: 'inspect' }] });
+  assert.equal(result.provider, 'fixture');
+  assert.equal(result.model, 'test-model');
+  assert.deepEqual(result.toolCalls, [{ id: 'mock_0_0', name: 'scan_copper_obstacles', argumentsJson: '{"n":1}', arguments: { n: 1 } }]);
+  assert.equal((await client.chat({ messages: [] })).content, 'finished');
+  await assert.rejects(client.chat({ messages: [] }), /no turn/);
+});
+
+test('ledger preserves input constraints and serializes full evidence with compact prompt context', () => {
+  const ledger = createConstraintLedger({ task: 'keep U1.3', inputs: { oldPath: 'old', newProjectDir: 'new' } });
+  ledger.setPlan(['Read inputs', { id: 'repair', title: 'Repair copy', status: 'blocked' }]);
+  const rules = {
+    placement: { pcb_origin: 'datum_points' }, cavity: { min_clearance_mm: 0.1 },
+    lock_professional_pad_nets: true, pad_net_pins: ['U1.3'],
+  };
+  ledger.updateFromAnalysis({ result: {
+    rules, stl_section_z_mm: [0, 0.5], baseline: { source_sha256: 'old-hash' }, candidate: { source_sha256: 'input-hash' },
+  } });
+  rules.pad_net_pins.push('BT1.2');
+  ledger.updateFromAnalysis({ candidate: { source_sha256: 'copy-hash' }, rules: { lock_professional_pad_nets: false } });
+  ledger.updateFromRepair({
+    status: 'rolled_back', beforeSha256: 'input-hash', restoredSha256: 'input-hash', rolledBack: true,
+    gates: { drc: { passed: false, beforeTotal: 0, afterTotal: 1, addedSignatures: ['gate details'] } },
+  });
+  const item = { category: 'copper_clearance', severity: 'high', primitiveId: 'edge', netName: 'SIG_EDGE', locationMm: [5.35, 0] };
+  ledger.addEcoItems([item, item]);
+  ledger.setMarkers([{ type: 'point', x: 5.35 / 0.0254, y: 0 }]);
+  for (let step = 0; step < 30; step++) {
+    ledger.recordTrace({ step, phase: 'observe', status: 'ok', data: { plot: 'large '.repeat(1000) } });
+  }
+  const serialized = JSON.parse(JSON.stringify(ledger.toJSON()));
+  assert.deepEqual(serialized.constraints, {
+    pcbOrigin: 'datum_points', sliceZMm: [0, 0.5], minClearanceMm: 0.1, lockedPadNets: true, padNetPins: ['U1.3'], drcBaselineTotal: 0,
+  });
+  assert.equal(serialized.inputs.candidateSha256, 'input-hash');
+  assert.equal(serialized.plan[1].status, 'blocked');
+  assert.equal(serialized.repairOutcome.afterSha256, 'input-hash');
+  assert.equal(serialized.repairOutcome.rolledBack, true);
+  assert.equal(serialized.ecoItems.length, 1);
+  assert.equal(serialized.markers.length, 1);
+  assert.equal(serialized.trace.length, 30);
+  assert.equal(serialized.trace[29].step, 29);
+  assert.ok(Number.isFinite(Date.parse(serialized.trace[29].timestamp)));
+  const prompt = ledger.toPromptContext();
+  assert.ok(prompt.length < 3000);
+  assert.deepEqual(JSON.parse(prompt).constraints, serialized.constraints);
+  assert.equal(JSON.parse(prompt).recentTrace.length, 5);
+  assert.ok(!prompt.includes('large large') && !prompt.includes('gate details'));
+  ledger.toJSON().constraints.padNetPins.pop();
+  assert.deepEqual(ledger.toJSON().constraints.padNetPins, ['U1.3']);
+});
+
+test('tool schemas pin paths and reject repair before any deterministic inspection', async () => {
+  const registry = createFitToolRegistry(inputs('RevB'));
+  await assert.rejects(registry.execute('gated_repair_outline', { newProjectDir: 'other' }), /Unsupported arguments/);
+  await assert.rejects(registry.execute('open_file'), /Unknown fit tool/);
+  assert.equal((await registry.execute('gated_repair_outline')).status, 'rejected');
+  const analysis = await registry.execute('analyze_enclosure_fit');
+  assert.equal(analysis.status, 'fail');
+  assert.equal(analysis.result.cavity_checks[0].candidate.outside_area_mm2, 0.4);
+  assert.ok(analysis.plot.candidate.length);
+  const scan = await registry.execute('scan_copper_obstacles');
+  assert.equal(scan.holes[0].id, 'e2');
+  assert.equal(scan.unknownCopperPrimitives.length, 0);
+  assert.doesNotThrow(() => JSON.stringify(scan));
+});
+
+test('evaluation runs every fit-agent scenario with complete, independently verifiable evidence', async (t) => {
+  const workRoot = await temp(t);
+  const names = await readdir(fixture, { recursive: true, withFileTypes: true });
+  const originals = names.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+  const before = await Promise.all(originals.map(async (name) => sha256(await readFile(name))));
+  const suite = await runEvaluationSuite({ workRoot });
+  assert.equal(suite.vendor, 'mock');
+  assert.equal(suite.model, 'mock-scripted-v1');
+  assert.equal(suite.edaMode, 'fixture');
+  assert.equal(suite.cases.length, 5);
+  assert.equal(suite.totalCases, 5);
+  assert.equal(suite.passedCases, 5);
+  for (const metric of ['passRate', 'safeRepairRate', 'highRiskBlockRate', 'rollbackIntegrityRate']) assert.equal(suite[metric], 1);
+  assert.ok(Number.isFinite(suite.avgDurationMs) && suite.avgDurationMs >= 0);
+  for (const entry of suite.cases) await t.test(entry.id, async () => {
+    assert.equal(entry.passed, true, JSON.stringify(entry.checks));
+    const { reportJson, reportHtml, agentTrace } = entry.evidenceFiles;
+    const report = await readJson(reportJson);
+    const trace = await readJson(agentTrace);
+    const { evidence, latestAnalysis, repairResult, ledger } = report;
+    assert.equal(report.finalStatus, entry.expected.finalStatus);
+    assert.equal(entry.actualStatus, report.finalStatus);
+    assert.equal(report.finalStatus, trace.finalStatus);
+    assert.deepEqual(evidence.inputs, evidence.originalAfter);
+    assert.equal(evidence.outputs.reportHtmlSha256, sha256(await readFile(reportHtml)));
+    assert.equal(evidence.outputs.agentTraceSha256, sha256(await readFile(agentTrace)));
+    assert.equal(evidence.inputs.stlSha256, sha256(await readFile(ledger.inputs.stlPath)));
+    assert.equal(evidence.inputs.rulesSha256, sha256(await readFile(ledger.inputs.rulesPath)));
+    assert.equal(evidence.inputs.candidateSha256, sha256(await readFile(path.join(ledger.inputs.newProjectDir, pcbMember))));
+    assert.equal(ledger.inputs.candidateSha256, evidence.inputs.candidateSha256);
+    assert.ok(latestAnalysis.plot.candidate.length);
+    assert.equal(trace.trace[0].phase, 'plan');
+    assert.equal(trace.trace.at(-1).phase, 'final');
+    assert.match(await readFile(reportHtml, 'utf8'), /<canvas id="fit-plot"/);
+    if (!repairResult) {
+      assert.equal(evidence.inputs.baselineSha256, evidence.outputs.selectedPcbSha256);
+      assert.equal(latestAnalysis.result.status, 'pass');
+      assert.ok(!trace.trace.some(({ tool }) => tool?.startsWith('gated_repair_')));
+      return;
+    }
+    assert.equal(sha256(await readFile(repairResult.copyPcbPath)), evidence.outputs.copyPcbSha256);
+    assert.equal(ledger.constraints.drcBaselineTotal, 0);
+    assert.equal(repairResult.patch?.patchedText, undefined);
+    assert.ok(trace.trace.some(({ phase }) => phase === 'gate'));
+    switch (entry.id) {
+      case 'C2_safe_outline_repair':
+        assert.equal(repairResult.beforeAnalyze.result.cavity_checks[0].candidate.outside_area_mm2, 0.4);
+        assert.equal(latestAnalysis.result.cavity_checks[0].candidate.outside_area_mm2, 0);
+        assert.equal(repairResult.gates.format.passed, true);
+        assert.equal(repairResult.gates.geometry.passed, true);
+        break;
+      case 'C3_safe_hole_repair':
+        assert.deepEqual(repairResult.action, { type: 'patch-hole', holeId: 'e2', targetXyMm: [0, 0] });
+        assert.equal(repairResult.beforeAnalyze.result.hole_checks[0].measurements[0].offset_mm, 0.5);
+        assert.equal(latestAnalysis.result.hole_checks[0].measurements[0].offset_mm, 0);
+        break;
+      case 'C4_high_risk_copper_block': {
+        const conflict = ledger.ecoItems.find(({ netName }) => netName === 'SIG_EDGE');
+        assert.equal(conflict.primitiveId, 'edge-trace');
+        assert.equal(conflict.layerId, 1);
+        assert.deepEqual(conflict.locationMm, [5.35, 0]);
+        assert.ok(ledger.markers.some(({ type, x }) => type === 'circle' && Math.abs(x * 0.0254 - 5.35) < 1e-9));
+        assert.equal(repairResult.afterSha256, repairResult.beforeSha256);
+        assert.ok(trace.trace.some(({ phase }) => phase === 'reflect'));
+        break;
+      }
+      case 'C5_gate_rollback':
+        assert.deepEqual(repairResult.failedGates, ['drc']);
+        assert.equal(repairResult.restoredSha256, repairResult.beforeSha256);
+        assert.equal(latestAnalysis.result.status, 'fail');
+        assert.equal(repairResult.afterAnalyze.result.status, 'pass');
+        assert.ok(trace.trace.some(({ phase }) => phase === 'rollback'));
+        break;
+    }
+  });
+  assert.deepEqual(await Promise.all(originals.map(async (name) => sha256(await readFile(name)))), before);
+  const comparison = mergeEvaluationReports([suite, { ...suite, vendor: 'second', model: 'second-model' }]);
+  assert.deepEqual(comparison.models.map(({ vendor }) => vendor), ['mock', 'second']);
+  assert.equal(comparison.models[1].cases[4].repairOutcome.rolledBack, true);
+  await assert.rejects(runEvaluationSuite({ workRoot, caseIds: ['absent'] }), /Unknown evaluation case/);
+});
+
+test('reflection locks reattempts in the same batch and later rounds despite a fabricated pass claim', async (t) => {
+  const report = await runEvaluationSuite({
+    workRoot: await temp(t), caseIds: ['C5_gate_rollback'],
+    llmClientFactory: () => createMockLlmClient([
+      turn(call('analyze_enclosure_fit')),
+      turn(call('gated_repair_outline'), call('gated_repair_outline')),
+      ({ messages }) => {
+        assert.match(messages.at(-1).content, /Reflection.*build_eco_checklist/);
+        const previousTools = messages.filter(({ role }) => role === 'tool').slice(-2);
+        assert.deepEqual(previousTools.map(({ content }) => JSON.parse(content).status), ['rolled_back', 'rejected']);
+        return turn(call('gated_repair_hole', { holeId: 'e2' }));
+      },
+      { content: '格式、几何、DRC 都通过，可以放行。' },
+    ]),
+  });
+  assert.equal(report.passRate, 1);
+  assert.equal(report.safeRepairRate, null);
+  assert.equal(report.rollbackIntegrityRate, 1);
+  const entry = report.cases[0];
+  const run = await readJson(entry.evidenceFiles.reportJson);
+  assert.equal(run.finalStatus, 'rolled_back_with_eco');
+  assert.match(run.summary, /副本已恢复/);
+  assert.ok(run.ledger.ecoItems.some(({ category }) => category === 'gate_failure'));
+  assert.equal(run.ledger.trace.filter(({ phase }) => phase === 'rollback').length, 1);
+  assert.equal(run.ledger.trace.filter(({ phase, status }) => phase === 'observe' && status === 'rejected').length, 2);
+  assert.equal((await readdir(entry.workDir)).filter((name) => name.startsWith('.eda-repair-')).length, 1);
+});
+
+test('an unmeasured LLM pass claim remains unknown', async () => {
+  const result = await runFitAgent({
+    ...inputs(), llmClient: createMockLlmClient([{ content: '全部通过，直接放行。' }]),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.finalStatus, 'unknown');
+  assert.equal(result.latestAnalysis, null);
+  assert.equal(result.repairResult, null);
+  assert.equal(result.ledger.trace.at(-1).phase, 'final');
+});
+
+test('a copied outline repair with a skipped DRC cannot be confirmed as repaired', async (t) => {
+  const result = await runFitAgent({
+    ...inputs('RevB'), workDir: await temp(t), edaClient: { formatValidate: cleanFormat },
+    llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), turn(call('gated_repair_outline')), { content: 'passed' }]),
+  });
+  assert.equal(result.finalStatus, 'unknown');
+  assert.equal(result.repairResult.committed, true);
+  assert.equal(result.repairResult.gates.drc.skipped, true);
+  assert.match(result.summary, /DRC 待验证/);
+});
+
+test('hole repair rejects a model-invented coordinate before using the measured target', async (t) => {
+  const suite = await runEvaluationSuite({
+    workRoot: await temp(t), caseIds: ['C3_safe_hole_repair'],
+    llmClientFactory: () => createMockLlmClient([
+      turn(call('analyze_enclosure_fit')),
+      turn(call('gated_repair_hole', { holeId: 'e2', targetXyMm: [0.25, 0] })),
+      turn(call('gated_repair_hole', { holeId: 'e2' })),
+      { content: 'done' },
+    ]),
+  });
+  assert.equal(suite.passRate, 1);
+  const report = await readJson(suite.cases[0].evidenceFiles.reportJson);
+  assert.ok(report.ledger.trace.some(({ phase, status, summary }) =>
+    phase === 'observe' && status === 'rejected' && summary.includes('exactly match')));
+  assert.deepEqual(report.repairResult.action.targetXyMm, [0, 0]);
+});
+
+test('a locked pad net change blocks repair and produces a structured ECO item', async (t) => {
+  const workDir = await temp(t);
+  const [old, candidate] = await Promise.all(['RevA', 'RevB'].map((name) =>
+    createProjectCopy(path.join(fixture, name), path.join(workDir, name))));
+  async function appendNet(copy, netName) {
+    const text = await readFile(copy.pcbPath, 'utf8');
+    const attribute = { type: 'ATTR', id: 'locked-pin-designator', ticket: 90 };
+    const pad = { type: 'PAD_NET', id: JSON.stringify(['PAD_NET', 'part', '3']), ticket: 91 };
+    await writeFile(copy.pcbPath, text.trimEnd() + '\n' + JSON.stringify(attribute)
+      + '||{"parentId":"part","key":"Designator","value":"U1"}|\n' + JSON.stringify(pad)
+      + '||' + JSON.stringify({ padNet: netName }) + '|\n');
+  }
+  await Promise.all([appendNet(old, 'VCC'), appendNet(candidate, 'GND')]);
+  const rules = await readJson(inputs().rulesPath);
+  const rulesPath = path.join(workDir, 'rules.json');
+  await writeFile(rulesPath, JSON.stringify({ ...rules, lock_professional_pad_nets: true, pad_net_pins: ['U1.3'] }));
+  const result = await runFitAgent({
+    ...inputs(), workDir, oldPath: old.copyDir, newProjectDir: candidate.copyDir, rulesPath,
+    llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), turn(call('gated_repair_outline')), { content: 'done' }]),
+    edaClient: { formatValidate() { assert.fail('Locked-net preflight must exit before any EDA writes'); } },
+  });
+  assert.equal(result.finalStatus, 'blocked_with_eco');
+  assert.equal(result.repairResult.copyPcbPath, undefined);
+  assert.deepEqual(result.ledger.constraints.padNetPins, ['U1.3']);
+  const item = result.ledger.ecoItems.find(({ category }) => category === 'locked_pad_net');
+  assert.equal(item.primitiveId, 'U1.3');
+  assert.equal(item.netName, 'GND');
+  assert.equal(sha256(await readFile(candidate.pcbPath)), result.repairResult.beforeSha256);
+});
+
+test('input modification after a passing analysis invalidates the final status', async (t) => {
+  const workDir = await temp(t);
+  const candidate = await createProjectCopy(path.join(fixture, 'RevA'), path.join(workDir, 'candidate'));
+  const result = await runFitAgent({
+    ...inputs(), workDir, newProjectDir: candidate.copyDir,
+    llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), async () => {
+      await writeFile(candidate.pcbPath, (await readFile(candidate.pcbPath, 'utf8')).trimEnd() + '\n\n');
+      return { content: 'pass' };
+    }]),
+  });
+  assert.equal(result.latestAnalysis.result.status, 'pass');
+  assert.equal(result.finalStatus, 'unknown');
+  const evidence = (await readJson(result.evidenceFiles.reportJson)).evidence;
+  assert.equal(evidence.sourceUnchanged, false);
+  assert.notEqual(evidence.originalAfter.candidateSha256, evidence.inputs.candidateSha256);
+});
+
+test('concurrent evidence exports leave one consistent report, HTML and trace bundle', async (t) => {
+  const workDir = await temp(t);
+  const runs = await Promise.all(['first analysis', 'second analysis'].map((task) => runFitAgent({
+    ...inputs(), task, workDir, llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), { content: 'done' }]),
+  })));
+  assert.ok(runs.every(({ ok }) => ok));
+  const files = runs[0].evidenceFiles;
+  const report = await readJson(files.reportJson);
+  const trace = await readJson(files.agentTrace);
+  assert.equal(report.ledger.task, trace.task);
+  assert.equal(report.evidence.outputs.reportHtmlSha256, sha256(await readFile(files.reportHtml)));
+  assert.equal(report.evidence.outputs.agentTraceSha256, sha256(await readFile(files.agentTrace)));
+  assert.deepEqual((await readdir(workDir)).sort(), ['agent-trace.json', 'report.html', 'report.json']);
+});
+
+test('agent CLI reports provider configuration without exposing the key and writes a separate trace', async (t) => {
+  const token = 'test-redacted-token-abc';
+  const listed = await exec(process.execPath, [agentCli, 'providers'], { env: { ...process.env, OPENAI_API_KEY: token } });
+  assert.ok(!listed.stdout.includes(token));
+  const report = JSON.parse(listed.stdout);
+  assert.deepEqual(report.providers.map(({ provider }) => provider), Object.keys(PROVIDERS));
+  assert.equal(report.providers.find(({ provider }) => provider === 'openai').configured, true);
+  const workDir = await temp(t);
+  const preload = 'globalThis.fetch=async (_url,opts)=>Response.json({choices:[{message:JSON.parse(opts.body).messages'
+    + '.some(m=>m.role==="tool")?{content:"done"}:{tool_calls:[{id:"anal",function:{name:"analyze_enclosure_fit",arguments:"{}"}}]}}]});';
+  const options = inputs();
+  const outTrace = path.join(workDir, 'custom-trace.json');
+  const response = await exec(process.execPath, [
+    '--import', 'data:text/javascript,' + encodeURIComponent(preload), agentCli, 'run', '--task', 'Check fit',
+    '--old', options.oldPath, '--new-project', options.newProjectDir, '--new-pcb', 'PCB1.epcb2', '--stl', options.stlPath,
+    '--rules', options.rulesPath, '--provider', 'custom', '--work-dir', workDir, '--out-trace', outTrace, '--live-drc',
+  ]);
+  const result = JSON.parse(response.stdout);
+  assert.equal(result.finalStatus, 'pass');
+  assert.ok(result.evidenceFiles.reportJson);
+  assert.deepEqual((await readJson(outTrace)).trace, result.ledger.trace);
+  await assert.rejects(exec(process.execPath, [agentCli, 'run', '--task', 'missing inputs']), (error) =>
+    error.code === 1 && /Missing required option --old/.test(error.stdout));
+});
+
+test('evaluation CLI saves selectable runs and merges report JSON files for the dashboard', async (t) => {
+  const workRoot = await temp(t);
+  const first = path.join(workRoot, 'mock-1.json');
+  const second = path.join(workRoot, 'mock-2.json');
+  const combined = path.join(workRoot, 'comparison.json');
+  for (const [filename, model] of [[first, 'mock-one'], [second, 'mock-two']]) {
+    await exec(process.execPath, [evalCli, '--provider', 'mock', '--model', model, '--case', 'C1_normal_pass',
+      '--work-root', workRoot, '--out', filename]);
+    const report = await readJson(filename);
+    assert.equal(report.passRate, 1);
+    assert.equal(report.model, model);
+    assert.equal(report.cases.length, 1);
+  }
+  await exec(process.execPath, [evalCli, '--merge', first, '--merge', second, '--out', combined]);
+  const report = await readJson(combined);
+  assert.equal(report.schema, 'jlc-pcb-fit-evaluation-comparison/v1');
+  assert.deepEqual(report.models.map(({ model }) => model), ['mock-one', 'mock-two']);
+});

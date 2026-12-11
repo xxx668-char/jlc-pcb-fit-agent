@@ -1,0 +1,59 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import JSZip from 'jszip';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const manifest = JSON.parse(await readFile(path.join(__dirname, 'extension.json'), 'utf8'));
+
+let esbuild;
+try {
+  esbuild = await import('esbuild');
+} catch {
+  throw new Error('请先运行 npm install 安装 esbuild 后再打包 .eext 扩展');
+}
+
+const common = {
+  absWorkingDir: __dirname,
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  format: 'iife',
+};
+
+const [, panelBundle, html, css] = await Promise.all([
+  esbuild.build({
+    ...common,
+    entryPoints: ['src/index.js'],
+    outfile: 'dist/index.js',
+    globalName: 'edaEsbuildExportName',
+  }),
+  esbuild.build({
+    ...common,
+    entryPoints: ['src/panel.js'],
+    write: false,
+    minify: true,
+  }),
+  readFile(path.join(__dirname, 'src/panel.html'), 'utf8'),
+  readFile(path.join(__dirname, 'src/panel.css'), 'utf8'),
+]);
+
+const inlineJs = panelBundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+const page = html
+  .replace('<!-- BUILD_STYLE -->', () => `<style>${css}</style>`)
+  .replace('<!-- BUILD_SCRIPT -->', () => `<script>${inlineJs}</script>`);
+
+await mkdir(path.join(__dirname, 'iframe'), { recursive: true });
+await writeFile(path.join(__dirname, 'iframe/index.html'), page, 'utf8');
+
+const zip = new JSZip();
+zip.file('extension.json', await readFile(path.join(__dirname, 'extension.json')));
+zip.file('dist/index.js', await readFile(path.join(__dirname, 'dist/index.js')));
+zip.file('iframe/index.html', await readFile(path.join(__dirname, 'iframe/index.html')));
+
+const outDir = path.join(__dirname, 'build', 'dist');
+await mkdir(outDir, { recursive: true });
+const outFile = path.join(outDir, `${manifest.name}_v${manifest.version}.eext`);
+const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+await writeFile(outFile, bytes);
+console.log(outFile);

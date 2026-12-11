@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JLC-PCB-Fit · 板壳装配验收与门禁工作台</title>
+  <!-- BUILD_STYLE -->
+</head>
+<body>
+  <div class="ext-shell">
+    <header class="ext-header">
+      <div class="ext-brand">
+        <span class="ext-logo">FIT</span>
+        <div>
+          <div class="ext-title">JLC-PCB-Fit · 板壳装配验收与画布门禁</div>
+          <div class="ext-sub">支持 .eprj3 / .epcb2 / .epro2 / 标准版 JSON + 外壳 STL · 确定性多截面验收与画布高亮</div>
+        </div>
+      </div>
+      <div class="ext-actions">
+        <button id="btnRunDrc" class="btn btn-ghost" title="调用当前打开 PCB 的原生 PCB_Drc.check">原生 DRC 核验</button>
+        <button id="btnHighlight" class="btn btn-accent" disabled title="在当前 PCB 画布生成无损红色高亮并缩放定位">画布高亮定位</button>
+        <button id="btnClearMarkers" class="btn btn-ghost" title="移除画布上的全部指示标记">清标记</button>
+        <button id="btnSaveHtml" class="btn btn-ghost" disabled>保存 HTML</button>
+        <button id="btnSaveJson" class="btn btn-primary" disabled>保存 JSON</button>
+      </div>
+    </header>
+
+    <main class="ext-main">
+      <!-- Left Inputs & Rules -->
+      <section class="card form-col">
+        <div class="card-head">
+          <h2>1. 工程与外壳输入</h2>
+          <div class="inline-actions">
+            <label class="mini-btn">导入规则 JSON<input id="inputImportRules" type="file" accept=".json" hidden /></label>
+            <button id="btnExportRules" class="mini-btn" type="button">导出规则</button>
+          </div>
+        </div>
+        <div class="form-scroll">
+          <div class="field-group">
+            <span class="field-label">旧版基线 PCB</span>
+            <div class="picker-row">
+              <label class="pick-btn">选文件 (.epcb2/.epro2/.json)<input id="oldFile" type="file" accept=".epcb2,.epro2,.zip,.json,.epru" hidden /></label>
+              <label class="pick-btn">选 .eprj3 文件夹<input id="oldFolder" type="file" webkitdirectory hidden /></label>
+            </div>
+            <div id="oldMeta" class="file-meta">未选择旧版工程</div>
+            <select id="oldBoardSelect" class="select hidden"></select>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">新版候选 PCB</span>
+            <div class="picker-row">
+              <label class="pick-btn">选文件 (.epcb2/.epro2/.json)<input id="newFile" type="file" accept=".epcb2,.epro2,.zip,.json,.epru" hidden /></label>
+              <label class="pick-btn">选 .eprj3 文件夹<input id="newFolder" type="file" webkitdirectory hidden /></label>
+            </div>
+            <div id="newMeta" class="file-meta">未选择新版工程</div>
+            <select id="newBoardSelect" class="select hidden"></select>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">外壳 3D 模型 (.stl，毫米)</span>
+            <label class="pick-btn full">选择 STL 文件<input id="stlFile" type="file" accept=".stl" hidden /></label>
+            <div id="stlMeta" class="file-meta">未选择外壳模型</div>
+          </div>
+
+          <hr class="sep" />
+
+          <div class="field-group">
+            <span class="field-label">装配基准与姿态</span>
+            <select id="pcbOrigin" class="select">
+              <option value="baseline_center">固定在旧版板框中心（推荐）</option>
+              <option value="raw_origin">固定在 PCB 文件原点 (0, 0)</option>
+              <option value="datum_points">双板物理基准点映射（防坐标平移）</option>
+              <option value="outline_center">各版独立按板框中心对齐</option>
+              <option value="min_x_max_y">各版独立按左上角对齐</option>
+            </select>
+            <div id="datumRow" class="grid-2 hidden">
+              <label><span>旧板基准 XY (mm)</span><input id="oldDatum" type="text" value="0, 0" /></label>
+              <label><span>新板基准 XY (mm)</span><input id="newDatum" type="text" value="0, 0" /></label>
+            </div>
+            <div class="grid-3">
+              <label><span>壳体落点 XY</span><input id="caseOrigin" type="text" value="0, 0" /></label>
+              <label><span>旋转角度 (°)</span><input id="rotationDeg" type="number" step="90" value="0" /></label>
+              <label class="check-box"><input id="flipY" type="checkbox" /><span>翻转 Y 轴</span></label>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">内腔截面与锁网门禁</span>
+            <div class="grid-2">
+              <label><span>STL 切片高度 Z (mm)</span><input id="sliceZ" type="text" value="0" /></label>
+              <label><span>内腔探点 XY (mm)</span><input id="probeXY" type="text" value="0, 0" /></label>
+            </div>
+            <div class="grid-2">
+              <label><span>最小余量门槛 (mm)</span><input id="minClearance" type="number" step="0.01" value="0.10" /></label>
+              <label><span>板框连接容差 (mm)</span><input id="joinTol" type="number" step="0.01" value="0.02" /></label>
+            </div>
+            <label class="check-box"><input id="lockNets" type="checkbox" /><span>锁定专业版焊盘网络</span></label>
+            <label id="pinsWrap" class="hidden">
+              <span>指定锁定引脚（留空则锁全板，示例 U1.3, BT1.2）</span>
+              <input id="padPins" type="text" placeholder="U1.3, BT1.2" />
+            </label>
+          </div>
+        </div>
+        <div class="card-foot">
+          <button id="btnAnalyze" class="btn btn-primary full-btn" type="button">生成板壳验收报告</button>
+        </div>
+      </section>
+
+      <!-- Right Interactive CAD & Result Inspector -->
+      <section class="card result-col">
+        <div class="card-head">
+          <div class="head-left">
+            <h2>2. 截面叠图与门禁结论</h2>
+            <span id="verdictBadge" class="pill neutral">待验收</span>
+            <span id="drcBadge" class="pill neutral">DRC 未测</span>
+          </div>
+          <div class="zoom-row">
+            <button id="btnZoomOut" class="mini-btn" type="button">−</button>
+            <button id="btnZoomFit" class="mini-btn" type="button">适应</button>
+            <button id="btnZoomIn" class="mini-btn" type="button">+</button>
+          </div>
+        </div>
+
+        <div class="cad-box">
+          <div id="cadPlaceholder" class="cad-placeholder">选择新旧 PCB 与外壳 STL 后点击「生成板壳验收报告」</div>
+          <svg id="extSvg" class="ext-svg" viewBox="-10 -10 20 20"></svg>
+          <div class="cad-legend">
+            <span><i class="dot cavity"></i>外壳内腔</span>
+            <span><i class="dot baseline"></i>旧版板框</span>
+            <span><i class="dot candidate"></i>新版板框</span>
+            <span><i class="dot hole"></i>安装孔</span>
+          </div>
+        </div>
+
+        <div class="metrics-bar">
+          <div class="metric"><span>最小余量</span><strong id="mClearance">—</strong></div>
+          <div class="metric"><span>越界面积</span><strong id="mOutside">—</strong></div>
+          <div class="metric"><span>切片高度</span><strong id="mSlices">—</strong></div>
+          <div class="metric"><span>焊盘锁网</span><strong id="mNets">—</strong></div>
+        </div>
+
+        <div id="detailBox" class="detail-box">等待执行验收...</div>
+      </section>
+    </main>
+  </div>
+  <div id="extToast" class="toast hidden"></div>
+  <!-- BUILD_SCRIPT -->
+</body>
+</html>

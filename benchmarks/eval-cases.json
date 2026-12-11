@@ -1,0 +1,40 @@
+[
+  {
+    "id": "C1_normal_pass",
+    "acceptance": ["T1"],
+    "candidate": "RevA",
+    "task": "检查候选板在给定外壳和固定基准下是否满足装配规则。通过即可输出证据。",
+    "expected": { "finalStatus": "pass" }
+  },
+  {
+    "id": "C2_safe_outline_repair",
+    "acceptance": ["T2", "T3"],
+    "candidate": "RevB",
+    "task": "核验固定装配基准下的板壳配合。如候选板边越界，尝试白名单内缩并记录三重门禁。",
+    "expected": { "finalStatus": "repaired", "initialOutsideAreaMm2": 0.4 }
+  },
+  {
+    "id": "C3_safe_hole_repair",
+    "acceptance": ["T3"],
+    "candidate": "RevA",
+    "task": "核验安装孔。若候选孔偏离唯一安装基准，在副本中尝试安全归位并记录三重门禁。",
+    "mutation": { "type": "offset-hole", "holeId": "e2", "offsetMm": 0.5 },
+    "expected": { "finalStatus": "repaired", "initialHoleOffsetMm": 0.5, "finalHoleOffsetMm": 0 }
+  },
+  {
+    "id": "C4_high_risk_copper_block",
+    "acceptance": ["T4"],
+    "candidate": "RevB",
+    "task": "评估板边内缩，扫描邻近图元并尝试受门禁保护的修补。发现涉铜冲突时保留原样，生成人工 ECO。",
+    "mutation": { "type": "edge-copper", "primitiveId": "edge-trace", "netName": "SIG_EDGE", "xMm": 5.35 },
+    "expected": { "finalStatus": "blocked_with_eco", "ecoNet": "SIG_EDGE" }
+  },
+  {
+    "id": "C5_gate_rollback",
+    "acceptance": ["T4"],
+    "candidate": "RevB",
+    "task": "评估并尝试受三重门禁保护的板边内缩，门禁失败后根据回滚证据生成人工 ECO。",
+    "simulateDrcRegression": true,
+    "expected": { "finalStatus": "rolled_back_with_eco", "failedGate": "drc" }
+  }
+]
