@@ -14,20 +14,28 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
   const { port } = srv.address();
   const base = `http://127.0.0.1:${port}`;
 
-  await t.test('静态资源 HTML / CSS / JS 正常返回', async () => {
-    const html = await (await fetch(`${base}/`)).text();
+  await t.test('静态资源 HTML / CSS / JS 与 CORS 预检正常返回', async () => {
+    const htmlRes = await fetch(`${base}/`);
+    assert.equal(htmlRes.headers.get('access-control-allow-origin'), '*');
+    const html = await htmlRes.text();
     assert.match(html, /JLC-PCB-Fit-Agent/);
-    assert.match(html, /AI Agent 驾驶舱/);
+    assert.match(html, /AI Agent 硬件副驾/);
     const css = await (await fetch(`${base}/styles.css`)).text();
     assert.match(css, /--cad-bg/);
     const js = await (await fetch(`${base}/app.js`)).text();
     assert.match(js, /renderCad/);
+
+    const opt = await fetch(`${base}/api/run-agent`, { method: 'OPTIONS' });
+    assert.equal(opt.status, 204);
+    assert.equal(opt.headers.get('access-control-allow-origin'), '*');
   });
 
   await t.test('/api/status、/api/providers 与 /api/scenarios 返回有效目录', async () => {
-    const st = await (await fetch(`${base}/api/status`)).json();
+    const stRes = await fetch(`${base}/api/status`);
+    assert.equal(stRes.headers.get('access-control-allow-origin'), '*');
+    const st = await stRes.json();
     assert.equal(st.ok, true);
-    assert.equal(st.version, '0.4.0');
+    assert.equal(st.version, '0.5.0');
     assert.equal(st.project, 'JLC-PCB-Fit-Agent');
     assert.equal(st.fitAgentReady, true);
 
@@ -65,7 +73,7 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.match(res.htmlReport, /PCB 改版装配验收报告/);
   });
 
-  await t.test('SIG_EDGE 涉铜冲突场景触发高风险拦截并输出 ECO', async () => {
+  await t.test('SIG_EDGE 涉铜冲突场景触发高风险拦截并输出多铜层 pcbScene 与 ECO', async () => {
     const res = await (
       await fetch(`${base}/api/run-scenario`, {
         method: 'POST',
@@ -77,6 +85,13 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.equal(res.finalStatus, 'blocked');
     assert.equal(res.repair.committed, false);
     assert.ok(res.ecoItems.some((e) => String(e.netName).includes('SIG_EDGE')));
+    assert.ok(res.pcbScene, '应提取真实 .epcb2 多铜层场景');
+    assert.ok(
+      res.pcbScene.tracks.some((tr) => tr.netName === 'SIG_EDGE' && tr.isConflict === true),
+      '应在 pcbScene.tracks 中高亮标记 SIG_EDGE 涉铜走线'
+    );
+    assert.ok(res.pcbScene.pads.length >= 1);
+    assert.ok(res.pcbScene.outlines.length >= 1);
   });
 
   await t.test('Gate 3 DRC 退化场景显式标注 simulated 并触发原子回滚', async () => {
@@ -139,6 +154,7 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.equal(res.finalStatus, 'unknown');
     assert.match(res.summary, /PCB DRC 待验证/);
     assert.ok(res.afterAnalysis?.result?.cavity_checks?.[0]?.candidate?.clearance_mm >= 0.1);
+    assert.ok(res.beforePcbScene && res.afterPcbScene, 'Agent 修补前后均应附带多铜层 pcbScene');
   });
 
   await t.test('/api/run-eval (mock, save:false) 返回 5/5 基准评测通过', async () => {

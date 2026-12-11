@@ -3,18 +3,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JLC-PCB-Fit v0.4 · 板壳装配验收与门禁工作台</title>
+  <title>JLC-PCB-Fit v0.5 · AI Agent 板壳副驾与门禁工作台</title>
   <!-- BUILD_STYLE -->
 </head>
 <body>
   <div class="ext-shell">
     <header class="ext-header">
       <div class="ext-brand">
-        <span class="ext-logo">FIT</span>
+        <span class="ext-logo">AI</span>
         <div>
-          <div class="ext-title">JLC-PCB-Fit · 板壳装配验收与画布门禁 <span class="ver-tag">v0.4</span></div>
-          <div class="ext-sub">支持 .eprj3 / .epcb2 / .epro2 / 标准版 JSON + 外壳 STL · 圆孔规则 · 画布高亮定位 · 原生 DRC</div>
+          <div class="ext-title">JLC-PCB-Fit · AI Agent 板壳副驾 <span class="ver-tag">v0.5</span></div>
+          <div class="ext-sub">嘉立创 EDA 专业版内嵌副驾 · 对话验板与画布图元选中定位 · 原生 DRC 门禁</div>
         </div>
+      </div>
+      <div class="mode-switch" role="tablist">
+        <button class="mode-btn active" data-mode="copilot" type="button">AI Agent 实时副驾</button>
+        <button class="mode-btn" data-mode="offline" type="button">离线几何精测与圆孔规则</button>
       </div>
       <div class="ext-actions">
         <button id="btnRunDrc" class="btn btn-ghost" title="调用当前打开 PCB 的原生 PCB_Drc.check">原生 DRC 核验</button>
@@ -25,7 +29,69 @@
       </div>
     </header>
 
-    <main class="ext-main">
+    <!-- Mode 1 (Default): Live AI Agent Copilot inside JLCEDA Pro -->
+    <main id="mode-copilot" class="copilot-main mode-pane active">
+      <section class="card copilot-left">
+        <div class="card-head">
+          <h2>1. 当前嘉立创画布与本地 Agent 连接</h2>
+          <button id="btnRefreshCanvas" class="mini-btn" type="button">刷新画布上下文</button>
+        </div>
+        <div class="copilot-body">
+          <div id="canvasCtxBox" class="ctx-box">正在探测嘉立创 EDA 专业版画布状态...</div>
+
+          <div class="field-group">
+            <span class="field-label">本地 Fit-Agent 服务地址</span>
+            <div class="server-row">
+              <input id="agentServerUrl" class="input-dark" type="text" value="http://127.0.0.1:4173" />
+              <button id="btnPingServer" class="mini-btn accent-mini" type="button">连接</button>
+            </div>
+            <div id="serverStatusText" class="file-meta">尚未连接（运行 npm run ui:start 启动本地服务）</div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">快捷实测工程 / 场景</span>
+            <select id="copilotScenarioSelect" class="select"></select>
+            <button id="btnRunCopilotScenario" class="btn btn-ghost full-btn" type="button">运行所选场景并同步到当前画布</button>
+          </div>
+
+          <hr class="sep" />
+
+          <div class="field-group">
+            <span class="field-label">向 AI Agent 下达自然语言指令</span>
+            <div class="grid-2">
+              <label><span>大模型提供方</span><select id="copilotProvider" class="select"><option value="mock">离线策略基线 (Mock)</option></select></label>
+              <label><span>模型名（选填）</span><input id="copilotModel" class="input-dark" type="text" placeholder="留空用默认" /></label>
+            </div>
+            <label><span>旧版基线路径</span><input id="copilotOldPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevA" /></label>
+            <label><span>新版工程目录</span><input id="copilotNewDir" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevB" /></label>
+            <div class="grid-2">
+              <label><span>外壳 STL 路径</span><input id="copilotStlPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\housing.stl" /></label>
+              <label><span>规则 JSON 路径</span><input id="copilotRulesPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\fixed.json" /></label>
+            </div>
+            <textarea id="copilotTask" class="copilot-textarea" rows="3">请检查当前改版 PCB 与既有外壳 STL 的板壳余量、安装孔位置与锁定焊盘网络；安全机械偏差请在副本修补，涉铜或换网风险请拦截并指出需在嘉立创画布修改的图元。</textarea>
+            <button id="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">启动 Fit-Agent 副驾执行</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card copilot-right">
+        <div class="card-head">
+          <div class="head-left">
+            <h2>2. Agent 执行结论与一键画布选中定位</h2>
+            <span id="copilotVerdict" class="pill neutral">待执行</span>
+          </div>
+          <button id="btnCopilotHighlightAll" class="mini-btn accent-mini" type="button" disabled>同步全部高亮框到画布</button>
+        </div>
+        <div id="copilotOutput" class="copilot-output">
+          <div class="empty-msg">
+            在左侧直接对 AI Agent 下达自然语言指令或运行快捷实测工程。检出的涉铜走线、漂移安装孔或换网引脚，支持一键在您当前正在画板的嘉立创 PCB 画布上<strong>直接选中并缩放居中</strong>（调用官方 <code>eda.pcb_SelectControl.doSelectPrimitives</code> 与 <code>eda.dmt_EditorControl.zoomToSelectedPrimitives</code>）。
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mode 2: Offline Browser-Pure Geometry Inspector & Circular Hole Rule Editor -->
+    <main id="mode-offline" class="ext-main mode-pane">
       <!-- Left Inputs & Rules -->
       <section class="card form-col">
         <div class="card-head">

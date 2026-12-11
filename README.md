@@ -19,8 +19,8 @@
 ```mermaid
 flowchart TD
     User["开发者 / AI 宿主 (Antigravity · Codex · Claude Code · Trae)"] --> Skill["L4 · 标准渐进式披露 Skill (skills/jlc-pcb-fit/SKILL.md)"]
-    User --> WebUI["L4 · 4 页签可视化工作台与 Agent 驾驶舱 (packages/ui-dashboard · v0.4.0)"]
-    User --> Ext["L4 · 嘉立创 EDA 专业版扩展 (extension · v0.4.0 .eext)"]
+    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v0.5.0)"]
+    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v0.5.0 .eext)"]
 
     Skill --> Agent["L3 · Fit-Agent 编排层 (packages/fit-agent)<br/>Plan-and-Solve · ReAct · Reflection · Constraint Ledger · 多厂商 LLM 客户端"]
     WebUI --> Bridge
@@ -54,7 +54,7 @@ npm test
 ```
 
 ### 3. 三种使用入口
-- **入口 A · 4 页签可视化工作台（板壳验收 / AI Agent 驾驶舱 / 多模型评测看板 / 自定义工程）**：
+- **入口 A · 嘉立创风格多层 PCB + AI Agent 同屏协同工作台（红/蓝铜层走线、焊盘、丝印、两点测距、真机图元选中与多模型评测）**：
   ```powershell
   npm run ui:start
   # 浏览器打开 http://127.0.0.1:4173
@@ -62,11 +62,11 @@ npm test
 - **入口 B · 独立智能体 / CLI / 标准 Agent Skill**：
   - 安装 Skill：将 `skills/jlc-pcb-fit/` 复制到你的 Agent 技能目录（如 `~/.agents/skills/jlc-pcb-fit` 或 `~/.claude/skills/jlc-pcb-fit`）。
   - 命令行驱动：`npm run fit:cli` / `npm run eda:cli` / `npm run agent:cli`。
-- **入口 C · 嘉立创 EDA 专业版扩展（`.eext`）**：
+- **入口 C · 嘉立创 EDA 专业版内嵌 AI 副驾扩展（`.eext`，100% 保留正版嘉立创画板功能）**：
   ```powershell
   npm run ext:build
-  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v0.4.0.eext
-  # 菜单进入：板壳门禁 → 打开板壳装配与门禁工作台（支持圆孔规则可视化编辑、缩放测量、画布高亮定位与一键原生 DRC）
+  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext
+  # 菜单进入：AI 板壳副驾 → 打开 AI Agent 板壳副驾面板（支持在画板界面内直接对话调用 Fit-Agent、一键选中缩放冲突铜线与运行原生 DRC）
   ```
 
 ---
@@ -79,7 +79,7 @@ npm test
 | **T2** | 固定装配基准、原点平移映射与多截面薄障碍 | 正常 + 边界 | ✅ 已验证 | `pro-datum` 检出右侧越界 `0.40 mm²`；双基准点映射消除 `(12, -7)` 原点平移漏检；`Z=0.5 mm` 检出 `1.00 mm²` 凸台干涉 | 15% |
 | **T3** | 低风险机械偏差自动修复与三重门禁闭环 | 自动修复 | ✅ 已验证 | `RevB` 内缩通过真机 `lceda-pro format validate`（`0 Error`）并由 `fail` 转为 `pass`；真实 2 层板偏移孔归位通过真机 `PCB_Drc` 零劣化门禁 | 25% |
 | **T4** | 高风险涉铜冲突、锁网变更与门禁退化回滚 | 异常拦截 + 回滚 | ✅ 已验证 | `VCC` / `SIG_EDGE` / 未知铜图元全部预检拦截零改动；Gate 1/2/3 任一失败原子回滚且恢复后 SHA-256 与改前完全一致 | 20% |
-| **T5** | 标准渐进式 Skill、工作台 UI 与专业版扩展联动 | 生态体验 | ✅ 已验证 | `skills/jlc-pcb-fit/SKILL.md`、Web 4 页签工作台（含 AI Agent 驾驶舱，10/10 测试通过）与 `.eext` v0.4.0 扩展均就绪 | 10% |
+| **T5** | 标准渐进式 Skill、嘉立创风格协同 UI 与内嵌 AI 副驾联动 | 生态体验 | ✅ 已验证 | `skills/jlc-pcb-fit/SKILL.md`、v0.5 嘉立创风格多层 PCB + AI 同屏工作台与 `.eext` v0.5.0 内嵌副驾（支持 `doSelectPrimitives` 真机选中缩放）均就绪 | 10% |
 | **T6** | 多厂商大模型统一评测套件与复现看板 | 多模型兼容 | ✅ 框架就绪 | `benchmarks/eval-suite.mjs` 统一评测 `C1`–`C5`（5/5 基准通过），支持 OpenAI / DeepSeek / Qwen / GLM / Gemini / OpenRouter / Ollama | 15% |
 
 ---

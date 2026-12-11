@@ -5,7 +5,7 @@ import { countDrcViolations } from '../../packages/eda-bridge/src/drc.js';
 import { buildViolationMarkers } from '../../packages/eda-bridge/src/markers.js';
 
 const $ = (id) => document.getElementById(id);
-const edaHost = () => globalThis.eda || globalThis.parent?.eda || null;
+const edaHost = () => globalThis.eda || null;
 
 const state = {
   oldBoards: [],
@@ -657,3 +657,237 @@ $('btnRunDrc').addEventListener('click', async () => {
     toast(`DRC 调用失败：${err.message}`);
   }
 });
+
+
+// ===== v0.5 Live JLCEDA Pro AI Agent Copilot Controller =====
+const copilotState = {
+  baseUrl: 'http://127.0.0.1:4173',
+  connected: false,
+  lastPayload: null,
+};
+
+document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.mode-pane').forEach((p) => p.classList.remove('active'));
+    btn.classList.add('active');
+    $(`mode-${btn.dataset.mode}`)?.classList.add('active');
+  });
+});
+
+async function copilotRequest(endpoint, method = 'GET', bodyObj = null) {
+  const base = ($('agentServerUrl')?.value || copilotState.baseUrl).replace(/\/+$/, '');
+  const url = `${base}${endpoint}`;
+  const bodyStr = bodyObj ? JSON.stringify(bodyObj) : undefined;
+  const headers = bodyObj ? { 'Content-Type': 'application/json' } : {};
+  try {
+    const res = await fetch(url, { method, headers, body: bodyStr });
+    return await res.json();
+  } catch (fetchErr) {
+    const host = edaHost();
+    if (host?.sys_ClientUrl?.request) {
+      const res = await host.sys_ClientUrl.request(url, method, bodyStr, { headers });
+      return JSON.parse(await res.text());
+    }
+    throw fetchErr;
+  }
+}
+
+async function refreshCanvasContext() {
+  const box = $('canvasCtxBox');
+  const host = edaHost();
+  if (!host) {
+    box.innerHTML = '当前在独立浏览器预览模式（导入 <code>.eext</code> 到嘉立创 EDA 专业版后可直接读取并选中真机画布图元）。';
+    return;
+  }
+  try {
+    const proj = (await host.dmt_Project?.getCurrentProjectInfo?.()) ?? null;
+    const doc = (await host.dmt_SelectControl?.getCurrentDocumentInfo?.()) ?? null;
+    let selIds = [];
+    try {
+      if (host.pcb_SelectControl?.getAllSelectedPrimitives_PrimitiveId) {
+        selIds = (await host.pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId()) ?? [];
+      }
+    } catch {
+      selIds = [];
+    }
+    box.innerHTML =
+      `<div><strong>当前工程</strong>：${escapeHtml(proj?.friendlyName || proj?.name || '未打开工程')}</div>` +
+      `<div><strong>活动文档</strong>：${escapeHtml(doc?.name || doc?.title || '无活动 PCB')}</div>` +
+      `<div><strong>画布选中图元</strong>：${selIds.length ? escapeHtml(selIds.slice(0, 6).join(', ')) : '无（可在画布点选后向 Agent 提问）'}</div>`;
+  } catch (err) {
+    box.textContent = `读取嘉立创画布状态失败：${err?.message || err}`;
+  }
+}
+
+async function selectOnLiveCanvas({ primitiveId = '', netName = '', markers = [] } = {}) {
+  const host = edaHost();
+  if (!host) {
+    toast('请在嘉立创 EDA 专业版客户端中使用画布选中定位');
+    return;
+  }
+  try {
+    if (markers?.length && host.dmt_EditorControl?.generateIndicatorMarkers) {
+      await host.dmt_EditorControl.removeIndicatorMarkers?.();
+      await host.dmt_EditorControl.generateIndicatorMarkers(
+        markers,
+        { r: 255, g: 60, b: 60, alpha: 1 },
+        2,
+        !primitiveId && !netName
+      );
+    }
+    if (host.pcb_SelectControl) {
+      await host.pcb_SelectControl.clearSelected?.();
+      if (primitiveId && host.pcb_SelectControl.doSelectPrimitives) {
+        await host.pcb_SelectControl.doSelectPrimitives([primitiveId]);
+        await host.dmt_EditorControl?.zoomToSelectedPrimitives?.();
+        toast(`已在嘉立创画布选中并缩放至图元 ${primitiveId}`);
+        return;
+      }
+      if (netName && host.pcb_SelectControl.doCrossProbeSelect) {
+        await host.pcb_SelectControl.doCrossProbeSelect([], [], [netName], true, true);
+        toast(`已在嘉立创画布高亮网络 ${netName}`);
+        return;
+      }
+    }
+    toast('已在嘉立创画布刷新高亮标记');
+  } catch (err) {
+    toast(`画布定位失败：${err?.message || err}`);
+  }
+}
+
+function renderCopilotResult(data) {
+  copilotState.lastPayload = data;
+  const vb = $('copilotVerdict');
+  const st = data.finalStatus || 'done';
+  const isPendingDrc = st === 'unknown' && data.repair?.committed === true;
+  vb.className = `pill ${st === 'pass' || st === 'repaired' ? 'pass' : st === 'fail' ? 'fail' : 'neutral'}`;
+  vb.textContent = isPendingDrc ? '待终验 DRC' : st.toUpperCase();
+  $('btnCopilotHighlightAll').disabled = !(data.markers?.length > 0);
+
+  const out = $('copilotOutput');
+  const blocks = [];
+  blocks.push(`
+    <div class="copilot-card ${st === 'pass' || st === 'repaired' ? 'pass' : st === 'fail' ? 'fail' : 'warn'}">
+      <div class="copilot-card-head">
+        <span>Agent 综合结论</span>
+        <span>${data.durationMs ?? 0} ms</span>
+      </div>
+      <div>${escapeHtml(data.summary || `执行完成：${st.toUpperCase()}`)}</div>
+    </div>
+  `);
+
+  const ecos = data.ecoItems ?? [];
+  if (ecos.length) {
+    ecos.forEach((item, idx) => {
+      const cleanId =
+        item.primitiveId && !String(item.primitiveId).includes('OUTLINE') && !String(item.primitiveId).includes('.')
+          ? item.primitiveId
+          : '';
+      const cleanNet =
+        item.netName && item.netName !== '-' && item.netName !== '(无网络)'
+          ? String(item.netName).split('→').at(-1).trim()
+          : '';
+      blocks.push(`
+        <div class="copilot-card ${item.severity === 'critical' ? 'fail' : 'warn'}">
+          <div class="copilot-card-head">
+            <span>${escapeHtml(item.category || '人工复核项')}</span>
+            <span>${escapeHtml(item.netName || '-')}</span>
+          </div>
+          <div class="copilot-card-meta">图元: ${escapeHtml(item.primitiveId || '-')} · 层: ${escapeHtml(String(item.layerId ?? '-'))}</div>
+          <div>${escapeHtml(item.message || '')}</div>
+          <div class="copilot-card-meta" style="margin-top:4px;">${escapeHtml(item.action || '')}</div>
+          <div class="copilot-card-actions">
+            <button type="button" class="mini-btn accent-mini" data-sel-idx="${idx}" data-prim="${escapeHtml(cleanId)}" data-net="${escapeHtml(cleanNet)}">🎯 在当前嘉立创画布选中并缩放</button>
+          </div>
+        </div>
+      `);
+    });
+  } else {
+    blocks.push('<div class="copilot-card pass">当前无阻断性人工 ECO 项，全部验收约束满足。</div>');
+  }
+
+  out.innerHTML = blocks.join('');
+  out.querySelectorAll('[data-sel-idx]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      selectOnLiveCanvas({
+        primitiveId: btn.dataset.prim || '',
+        netName: btn.dataset.net || '',
+        markers: data.markers ?? [],
+      })
+    );
+  });
+}
+
+async function pingCopilotServer() {
+  const txt = $('serverStatusText');
+  try {
+    const [st, pv, sc] = await Promise.all([
+      copilotRequest('/api/status'),
+      copilotRequest('/api/providers'),
+      copilotRequest('/api/scenarios'),
+    ]);
+    copilotState.connected = Boolean(st?.ok);
+    txt.textContent = `已连接 Fit-Agent v${st.version || '0.5.0'}（${(pv.providers || []).length} 厂商就绪）`;
+    $('copilotProvider').innerHTML = (pv.providers || [])
+      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`)
+      .join('');
+    $('copilotScenarioSelect').innerHTML = (sc.scenarios || [])
+      .map((s) => `<option value="${escapeHtml(s.id)}">[${escapeHtml(s.badge)}] ${escapeHtml(s.title)}</option>`)
+      .join('');
+    toast('已连接本地 Fit-Agent 服务');
+  } catch {
+    copilotState.connected = false;
+    txt.textContent = '未连接到本地服务（请先在终端运行 npm run ui:start，或切换至「离线几何精测」模式）';
+  }
+}
+
+$('btnRefreshCanvas')?.addEventListener('click', refreshCanvasContext);
+$('btnPingServer')?.addEventListener('click', pingCopilotServer);
+$('btnCopilotHighlightAll')?.addEventListener('click', () => {
+  if (copilotState.lastPayload?.markers?.length) {
+    selectOnLiveCanvas({ markers: copilotState.lastPayload.markers });
+  }
+});
+
+$('btnRunCopilotScenario')?.addEventListener('click', async () => {
+  const scenarioId = $('copilotScenarioSelect')?.value;
+  if (!scenarioId) return toast('请先连接本地 Fit-Agent 服务');
+  try {
+    const data = await copilotRequest('/api/run-scenario', 'POST', { scenarioId });
+    if (!data.ok) throw new Error(data.error || '执行失败');
+    renderCopilotResult(data);
+    toast(`场景执行完成：${data.finalStatus}`);
+  } catch (err) {
+    toast(`执行失败：${err.message}`);
+  }
+});
+
+$('btnRunCopilotAgent')?.addEventListener('click', async () => {
+  const btn = $('btnRunCopilotAgent');
+  btn.disabled = true;
+  btn.textContent = 'Fit-Agent 执行中...';
+  try {
+    const data = await copilotRequest('/api/run-agent', 'POST', {
+      task: $('copilotTask').value.trim(),
+      provider: $('copilotProvider').value,
+      model: $('copilotModel').value.trim() || undefined,
+      oldPath: $('copilotOldPath').value.trim(),
+      newProjectDir: $('copilotNewDir').value.trim(),
+      stlPath: $('copilotStlPath').value.trim(),
+      rulesPath: $('copilotRulesPath').value.trim(),
+      runLiveDrc: false,
+    });
+    if (!data.ok) throw new Error(data.error || '执行失败');
+    renderCopilotResult(data);
+    toast(`Fit-Agent 闭环完成：${data.finalStatus}`);
+  } catch (err) {
+    toast(`Agent 执行失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '启动 Fit-Agent 副驾执行';
+  }
+});
+
+refreshCanvasContext();
+pingCopilotServer();

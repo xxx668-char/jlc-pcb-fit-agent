@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import {
   runFitAgent,
 } from '../../fit-agent/src/index.js';
 import { runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
+import { extractPcbScene } from './pcb-preview.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -59,13 +60,64 @@ async function readRequestBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data, null, 2);
   res.writeHead(status, {
+    ...CORS_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
   res.end(body);
+}
+
+async function readCandidateEpcb2Text(sourcePath, pcbMember = null) {
+  if (!sourcePath || typeof sourcePath !== 'string') return null;
+  try {
+    const info = await stat(sourcePath);
+    if (info.isFile()) {
+      if (!/\.(?:epcb2|epru)$/i.test(sourcePath)) return null;
+      return await readFile(sourcePath, 'utf8');
+    }
+    if (info.isDirectory()) {
+      if (pcbMember) {
+        const direct = path.join(sourcePath, pcbMember);
+        if (await exists(direct)) return await readFile(direct, 'utf8');
+        const nested = path.join(sourcePath, 'pcb', path.basename(pcbMember));
+        if (await exists(nested)) return await readFile(nested, 'utf8');
+      }
+      const pcbDir = path.join(sourcePath, 'pcb');
+      if (await exists(pcbDir)) {
+        const entries = (await readdir(pcbDir)).filter((name) => /\.epcb2$/i.test(name)).sort();
+        if (entries.length) return await readFile(path.join(pcbDir, entries[0]), 'utf8');
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function loadPcbSceneFromSource(
+  sourcePathOrText,
+  analysisObj,
+  { pcbMember = null, conflicts = [], isRawText = false } = {}
+) {
+  if (!sourcePathOrText || !analysisObj?.result) return null;
+  const member = pcbMember || analysisObj.result?.candidate?.member || null;
+  const text = isRawText ? sourcePathOrText : await readCandidateEpcb2Text(sourcePathOrText, member);
+  if (!text) return null;
+  return extractPcbScene(text, {
+    placement: analysisObj.result?.rules?.placement,
+    candidateOriginMm: analysisObj.result?.candidate?.raw_datum_xy_mm,
+    conflicts,
+    netChanges: analysisObj.result?.pad_net_check?.changes ?? [],
+  });
 }
 
 function createOfflineFormatClient(realClient) {
@@ -465,6 +517,12 @@ async function runScenario(scenarioId) {
         acceptanceResult: repair.beforeAnalyze,
         conflicts: [],
       });
+      const beforePcbScene = await loadPcbSceneFromSource(path.join(proDir, 'RevB'), repair.beforeAnalyze);
+      const afterPcbScene = repair.patch?.patchedText
+        ? await loadPcbSceneFromSource(repair.patch.patchedText, repair.afterAnalyze, { isRawText: true })
+        : repair.copyPcbPath
+          ? await loadPcbSceneFromSource(repair.copyPcbPath, repair.afterAnalyze)
+          : null;
       return {
         ok: true,
         scenarioId,
@@ -474,6 +532,9 @@ async function runScenario(scenarioId) {
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: repair.afterAnalyze,
         analysis: repair.afterAnalyze,
+        beforePcbScene,
+        afterPcbScene,
+        pcbScene: afterPcbScene ?? beforePcbScene,
         repair,
         trace,
         ecoItems: buildEcoFromResult(repair.afterAnalyze.result, []),
@@ -524,6 +585,12 @@ async function runScenario(scenarioId) {
       );
       step('final', 'verifier', '非金属化定位孔安全归位完成并验收通过。', 'pass');
       const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
+      const beforePcbScene = await loadPcbSceneFromSource(driftedText, repair.beforeAnalyze, { isRawText: true });
+      const afterPcbScene = repair.patch?.patchedText
+        ? await loadPcbSceneFromSource(repair.patch.patchedText, repair.afterAnalyze, { isRawText: true })
+        : repair.copyPcbPath
+          ? await loadPcbSceneFromSource(repair.copyPcbPath, repair.afterAnalyze)
+          : null;
       return {
         ok: true,
         scenarioId,
@@ -533,6 +600,9 @@ async function runScenario(scenarioId) {
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: repair.afterAnalyze,
         analysis: repair.afterAnalyze,
+        beforePcbScene,
+        afterPcbScene,
+        pcbScene: afterPcbScene ?? beforePcbScene,
         repair,
         trace,
         ecoItems: buildEcoFromResult(repair.afterAnalyze.result, []),
@@ -581,6 +651,9 @@ async function runScenario(scenarioId) {
         acceptanceResult: repair.beforeAnalyze,
         conflicts: repair.conflicts ?? [],
       });
+      const beforePcbScene = await loadPcbSceneFromSource(copperCopy.pcbPath, repair.beforeAnalyze, {
+        conflicts: repair.conflicts ?? [],
+      });
       return {
         ok: true,
         scenarioId,
@@ -590,6 +663,9 @@ async function runScenario(scenarioId) {
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: null,
         analysis: repair.beforeAnalyze,
+        beforePcbScene,
+        afterPcbScene: null,
+        pcbScene: beforePcbScene,
         repair,
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, repair.conflicts ?? []),
@@ -652,6 +728,7 @@ async function runScenario(scenarioId) {
       step('rollback', 'atomic-rollback', `Gate 3 检出新增 DRC 违例！已执行原子回滚，恢复后 SHA-256 (${repair.restoredSha256?.slice(0, 12)}...) 与改前完全一致。`, 'warn');
       step('reflect', 'safety-guard', '记录门禁失败根因，停止重试并输出人工复核建议。', 'warn');
       const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
+      const beforePcbScene = await loadPcbSceneFromSource(path.join(proDir, 'RevB'), repair.beforeAnalyze);
       return {
         ok: true,
         scenarioId,
@@ -662,6 +739,9 @@ async function runScenario(scenarioId) {
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: repair.afterAnalyze,
         analysis: repair.beforeAnalyze,
+        beforePcbScene,
+        afterPcbScene: null,
+        pcbScene: beforePcbScene,
         repair,
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, []),
@@ -672,18 +752,20 @@ async function runScenario(scenarioId) {
     }
 
     // Pure analyze scenarios
-    let oldBoard, newBoard, stlFile, rules;
+    let oldBoard, newBoard, stlFile, rules, candidateSourcePath = null, candidatePcbMember = null;
     if (scenarioId === 'pro-datum-origin-shift') {
       rules = await readJson(path.join(proDir, 'datum-points.json'));
       oldBoard = await loadBoardFromPath(path.join(proDir, 'RevA'));
-      newBoard = await loadBoardFromPath(path.join(proDir, 'RevB-origin-shifted'));
+      candidateSourcePath = path.join(proDir, 'RevB-origin-shifted');
+      newBoard = await loadBoardFromPath(candidateSourcePath);
       stlFile = await loadStlFromPath(path.join(proDir, rules.case_stl));
       step('plan', 'planner', '使用双物理定位孔基准点映射（旧板 [0,0] ↔ 新板 [12,-7]），消除坐标平移假象。');
     } else if (scenarioId === 'pro-datum-boss') {
       const baseRules = await readJson(path.join(proDir, 'fixed.json'));
       rules = { ...baseRules, cavity: { ...baseRules.cavity, slice_z_mm: [0, 0.5] } };
       oldBoard = await loadBoardFromPath(path.join(proDir, 'RevA'));
-      newBoard = await loadBoardFromPath(path.join(proDir, 'RevA'));
+      candidateSourcePath = path.join(proDir, 'RevA');
+      newBoard = await loadBoardFromPath(candidateSourcePath);
       stlFile = await loadStlFromPath(path.join(proDir, 'housing-with-boss.stl'));
       step('plan', 'planner', '在 Z = 0 mm 与 Z = 0.5 mm 双高度切壳，检测壳内薄凸台干涉。');
     } else if (scenarioId.startsWith('card-demo-')) {
@@ -694,7 +776,9 @@ async function runScenario(scenarioId) {
         'card-demo-net-drift': 'RevC-test-net',
       };
       oldBoard = await loadBoardFromPath(path.join(cardDemoDir, 'RevB'), { pcbMember: 'pcb/PCB2.epcb2' });
-      newBoard = await loadBoardFromPath(path.join(cardDemoDir, revMap[scenarioId]), { pcbMember: 'pcb/PCB2.epcb2' });
+      candidateSourcePath = path.join(cardDemoDir, revMap[scenarioId]);
+      candidatePcbMember = 'pcb/PCB2.epcb2';
+      newBoard = await loadBoardFromPath(candidateSourcePath, { pcbMember: candidatePcbMember });
       stlFile = await loadStlFromPath(path.join(cardDemoDir, 'B-Electronics-spacer.stl'));
       step('plan', 'planner', `加载真实双层布线工程卡套灯板 RevB → ${revMap[scenarioId]}，核验 4 安装孔、1 方向孔及 16 个锁定焊盘网络。`);
     } else if (scenarioId.startsWith('exi-ccw-')) {
@@ -705,7 +789,8 @@ async function runScenario(scenarioId) {
       };
       rules = await readJson(path.join(exiDir, map[scenarioId]));
       oldBoard = await loadBoardFromPath(path.join(exiDir, 'board-v4.json'));
-      newBoard = await loadBoardFromPath(path.join(exiDir, 'board-v5-rounded.json'));
+      candidateSourcePath = path.join(exiDir, 'board-v5-rounded.json');
+      newBoard = await loadBoardFromPath(candidateSourcePath);
       stlFile = await loadStlFromPath(path.join(exiDir, rules.case_stl));
       step('plan', 'planner', `加载公开开源工程 EXI-CCW V4→V5 与规则 ${map[scenarioId]}，执行三层 STL 截面几何验收。`);
     } else {
@@ -716,6 +801,7 @@ async function runScenario(scenarioId) {
     const analysis = await analyze(oldBoard, newBoard, stlFile, rules);
     step('final', 'verifier', `验收完成，结论：${analysis.result.status.toUpperCase()}。`, analysis.result.status === 'pass' ? 'pass' : 'fail');
     const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
+    const pcbScene = await loadPcbSceneFromSource(candidateSourcePath, analysis, { pcbMember: candidatePcbMember });
     return {
       ok: true,
       scenarioId,
@@ -725,6 +811,9 @@ async function runScenario(scenarioId) {
       beforeAnalysis: analysis,
       afterAnalysis: null,
       analysis,
+      beforePcbScene: pcbScene,
+      afterPcbScene: null,
+      pcbScene,
       repair: null,
       trace,
       ecoItems: buildEcoFromResult(analysis.result, []),
@@ -773,6 +862,11 @@ async function discoverEvalResults() {
 export function createDashboardServer() {
   return http.createServer(async (req, res) => {
     try {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, CORS_HEADERS);
+        res.end();
+        return;
+      }
       const url = new URL(req.url, 'http://127.0.0.1');
 
       if (req.method === 'GET' && url.pathname === '/api/status') {
@@ -793,7 +887,7 @@ export function createDashboardServer() {
         }
         return sendJson(res, 200, {
           ok: true,
-          version: '0.4.0',
+          version: '0.5.0',
           project: 'JLC-PCB-Fit-Agent',
           repoRoot,
           cardDemoAvailable: await exists(path.join(cardDemoDir, 'portable-examples', 'card.json')),
@@ -879,6 +973,19 @@ export function createDashboardServer() {
           const beforeAnalysis = run.repairResult?.beforeAnalyze ?? run.latestAnalysis ?? null;
           const afterAnalysis = run.repairResult?.afterAnalyze ?? null;
           const htmlReport = run.latestAnalysis?.result ? offlineHtml(run.latestAnalysis.result) : null;
+          const beforePcbScene = beforeAnalysis
+            ? await loadPcbSceneFromSource(newProjectDir, beforeAnalysis, {
+                pcbMember: newPcbMember || undefined,
+                conflicts: run.repairResult?.conflicts ?? [],
+              })
+            : null;
+          const afterPcbScene = afterAnalysis
+            ? run.repairResult?.patch?.patchedText
+              ? await loadPcbSceneFromSource(run.repairResult.patch.patchedText, afterAnalysis, { isRawText: true })
+              : run.repairResult?.copyPcbPath
+                ? await loadPcbSceneFromSource(run.repairResult.copyPcbPath, afterAnalysis)
+                : null
+            : null;
 
           return sendJson(res, 200, {
             ok: true,
@@ -892,6 +999,9 @@ export function createDashboardServer() {
             analysis: run.latestAnalysis,
             beforeAnalysis,
             afterAnalysis,
+            beforePcbScene,
+            afterPcbScene,
+            pcbScene: afterPcbScene ?? beforePcbScene,
             repair: run.repairResult,
             trace: run.ledger.trace,
             ecoItems: run.ledger.ecoItems,
@@ -954,6 +1064,7 @@ export function createDashboardServer() {
           };
         }
         const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: analysis, conflicts: [] });
+        const pcbScene = await loadPcbSceneFromSource(newPath, analysis);
         return sendJson(res, 200, {
           ok: true,
           simulated: false,
@@ -961,6 +1072,9 @@ export function createDashboardServer() {
           analysis,
           beforeAnalysis: analysis,
           afterAnalysis: null,
+          beforePcbScene: pcbScene,
+          afterPcbScene: null,
+          pcbScene,
           repair: null,
           obstacleSummary,
           ecoItems: buildEcoFromResult(analysis.result, []),
@@ -977,6 +1091,93 @@ export function createDashboardServer() {
               timestamp: new Date().toISOString(),
             },
           ],
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/eda-active-context') {
+        const body = await readRequestBody(req);
+        try {
+          const client = createEdaCliClient();
+          const sessions = await client.sessionList();
+          const list = Array.isArray(sessions?.value) ? sessions.value : [];
+          const targetSession = body.sessionId || list[0]?.sessionId;
+          if (!targetSession) {
+            return sendJson(res, 200, {
+              ok: false,
+              error: '当前未检测到已打开的嘉立创 EDA 专业版工程会话。',
+            });
+          }
+          const ctx = await client.invoke(
+            targetSession,
+            `
+            const project = await eda.dmt_Project?.getCurrentProjectInfo?.() ?? null;
+            const document = await eda.dmt_SelectControl?.getCurrentDocumentInfo?.() ?? null;
+            let selectedIds = [];
+            try {
+              if (eda.pcb_SelectControl?.getAllSelectedPrimitives_PrimitiveId) {
+                selectedIds = (await eda.pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId()) ?? [];
+              }
+            } catch {}
+            return { project, document, selectedIds };
+          `
+          );
+          return sendJson(res, 200, { ok: true, sessionId: targetSession, context: ctx?.value ?? null });
+        } catch (err) {
+          return sendJson(res, 200, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/eda-locate') {
+        const body = await readRequestBody(req);
+        const client = createEdaCliClient();
+        const sessions = await client.sessionList();
+        const list = Array.isArray(sessions?.value) ? sessions.value : [];
+        const targetSession = body.sessionId || list[0]?.sessionId;
+        if (!targetSession) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: '当前未检测到已打开的嘉立创 EDA 专业版工程会话。请先在客户端打开目标 PCB 工程。',
+          });
+        }
+        const primitiveIds = Array.isArray(body.primitiveIds) ? body.primitiveIds.filter(Boolean) : [];
+        const netName = typeof body.netName === 'string' ? body.netName.trim() : '';
+        const markers = Array.isArray(body.markers) ? body.markers : [];
+        const clearFirst = body.clearFirst !== false;
+
+        let highlightResult = null;
+        if (markers.length) {
+          highlightResult = await highlightOnOpenCanvas(client, targetSession, markers, {
+            zoom: !primitiveIds.length && !netName,
+            clearFirst,
+          });
+        }
+
+        let selectResult = null;
+        if (primitiveIds.length || netName) {
+          const code = `
+            const ids = ${JSON.stringify(primitiveIds)};
+            const net = ${JSON.stringify(netName)};
+            let selected = false;
+            if (eda.pcb_SelectControl) {
+              await eda.pcb_SelectControl.clearSelected?.();
+              if (ids.length && eda.pcb_SelectControl.doSelectPrimitives) {
+                await eda.pcb_SelectControl.doSelectPrimitives(ids);
+                selected = true;
+                await eda.dmt_EditorControl?.zoomToSelectedPrimitives?.();
+              } else if (net && eda.pcb_SelectControl.doCrossProbeSelect) {
+                await eda.pcb_SelectControl.doCrossProbeSelect([], [], [net], true, true);
+                selected = true;
+              }
+            }
+            return { selected, ids, net };
+          `;
+          selectResult = await client.invoke(targetSession, code);
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          sessionId: targetSession,
+          result: { highlight: highlightResult?.value ?? highlightResult, select: selectResult?.value ?? selectResult },
         });
       }
 
@@ -1013,7 +1214,7 @@ export function createDashboardServer() {
         return;
       }
       const ext = path.extname(safePath).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      res.writeHead(200, { ...CORS_HEADERS, 'Content-Type': MIME[ext] || 'application/octet-stream' });
       res.end(await readFile(safePath));
     } catch (error) {
       sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -1026,6 +1227,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(portArgIndex >= 0 ? process.argv[portArgIndex + 1] : process.env.PORT || 4173);
   const server = createDashboardServer();
   server.listen(port, '127.0.0.1', () => {
-    console.log(`JLC-PCB-Fit-Agent Workbench UI v0.4.0 listening at http://127.0.0.1:${port}`);
+    console.log(`JLC-PCB-Fit-Agent Workbench UI v0.5.0 listening at http://127.0.0.1:${port}`);
   });
 }

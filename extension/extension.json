@@ -1,14 +1,14 @@
 {
   "name": "jlc-pcb-fit-agent-ext",
   "uuid": "9f4b2c71e8034a5db16f2a904c3e812a",
-  "displayName": "JLC-PCB-Fit 板壳装配与门禁工作台",
-  "description": "面向嘉立创 EDA 专业版的 PCB 改版板壳装配验收、圆孔规则配置、画布无损高亮定位与原生 DRC 门禁工作台",
-  "version": "0.4.0",
+  "displayName": "JLC-PCB-Fit AI Agent 板壳副驾",
+  "description": "面向嘉立创 EDA 专业版的 AI Agent 板壳装配副驾：直连本地 Fit-Agent 对话定位画布图元、离线几何精测、圆孔规则配置与原生 DRC 门禁",
+  "version": "0.5.0",
   "publisher": "JLC-PCB-Fit-Agent",
   "engines": { "eda": "^4.1.0" },
   "license": "MIT",
   "categories": "Other",
-  "keywords": ["PCB", "STL", "装配验收", "AI Agent", "DRC"],
+  "keywords": ["PCB", "STL", "装配验收", "AI Agent", "Copilot", "DRC"],
   "activationEvents": {},
   "entry": "./dist/index",
   "dependentExtensions": {},
@@ -16,27 +16,27 @@
     "home": [
       {
         "id": "fitAgentHome",
-        "title": "板壳门禁",
+        "title": "AI 板壳副驾",
         "menuItems": [
-          { "id": "fitAgentHomeOpen", "title": "打开板壳装配与门禁工作台", "registerFn": "openFitWorkbench" }
+          { "id": "fitAgentHomeOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" }
         ]
       }
     ],
     "sch": [
       {
         "id": "fitAgentSch",
-        "title": "板壳门禁",
+        "title": "AI 板壳副驾",
         "menuItems": [
-          { "id": "fitAgentSchOpen", "title": "打开板壳装配与门禁工作台", "registerFn": "openFitWorkbench" }
+          { "id": "fitAgentSchOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" }
         ]
       }
     ],
     "pcb": [
       {
         "id": "fitAgentPcb",
-        "title": "板壳门禁",
+        "title": "AI 板壳副驾",
         "menuItems": [
-          { "id": "fitAgentPcbOpen", "title": "打开板壳装配与门禁工作台", "registerFn": "openFitWorkbench" },
+          { "id": "fitAgentPcbOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" },
           { "id": "fitAgentPcbClear", "title": "清除画布高亮标记", "registerFn": "clearMarkers" }
         ]
       }

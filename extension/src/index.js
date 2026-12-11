@@ -6,8 +6,8 @@ export async function openFitWorkbench() {
   if (await eda.sys_IFrame.isIFrameAlreadyExist(windowId)) {
     return eda.sys_IFrame.showIFrame(windowId);
   }
-  return eda.sys_IFrame.openIFrame('/iframe/index.html', 1160, 720, windowId, {
-    title: 'JLC-PCB-Fit · 板壳装配验收与门禁工作台',
+  return eda.sys_IFrame.openIFrame('/iframe/index.html', 1180, 740, windowId, {
+    title: 'JLC-PCB-Fit v0.5 · AI Agent 板壳副驾与门禁工作台',
     maximizeButton: true,
   });
 }

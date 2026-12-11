@@ -1,7 +1,7 @@
-# Codex 交接与持续优化指南（v0.4.0）
+# Codex 交接与持续优化指南（v0.5.0）
 
 > 本文档面向接手后续**测试、核心算法增强与真机/多模型评测**的 **Codex CLI** 工程师。
-> 截至 **v0.4.0**，Web 工作台 UI（`packages/ui-dashboard`）与嘉立创 EDA 专业版扩展（`extension` → `jlc-pcb-fit-agent-ext_v0.4.0.eext`）已完成生产级打磨，后续优化请以核心引擎、EDA 桥接与评测为主，并严格遵守下方的接口契约以避免破坏前端。
+> 截至 **v0.5.0**，Web 工作台（`packages/ui-dashboard` — 嘉立创暗色多层 PCB 渲染 + 同屏 AI Agent 硬件副驾 + 测距尺 + 图元拾取 + 真机选中定位）与嘉立创 EDA 专业版内嵌 AI 副驾（`extension` → `jlc-pcb-fit-agent-ext_v0.5.0.eext`）已完成升级，后续优化请严格遵守下方的接口契约以避免破坏前端。
 
 ---
 
@@ -14,8 +14,8 @@
 | **L1 几何与安全预检** | `packages/core-geometry/` | STL 多截面切片、5 种装配基准、圆孔/焊盘锁网、`.epcb2` 铜箔/器件障碍扫描、白名单无损修补 | `packages/core-geometry/test/core-geometry.test.js`（36 项） |
 | **L2 EDA 桥接与门禁** | `packages/eda-bridge/` | `lceda-pro` CLI 封装、隔离副本克隆、三重门禁（Gate 1 格式 / Gate 2 几何锁网 / Gate 3 原生 `PCB_Drc`）、SHA-256 原子回滚、画布高亮标记 | `packages/eda-bridge/test/eda-bridge.test.js`（27 项） |
 | **L3 智能体编排层** | `packages/fit-agent/` | Hello-Agents 范式（Plan-and-Solve / ReAct / Reflection）、`ConstraintLedger`、8 厂商 OpenAI 兼容客户端、结构化 ECO 与证据包 | `packages/fit-agent/test/fit-agent.test.js`（20 项） |
-| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 4 页签交互工作台（板壳验收 CAD 叠图、AI Agent 驾驶舱、多模型评测看板、自定义本地工程） | `packages/ui-dashboard/test/ui-dashboard.test.js`（10 项） |
-| **L4 EDA 专业版扩展** | `extension/` | 嘉立创 EDA 专业版内置 iframe 扩展（规则可视化编辑器、SVG 缩放平移测量、画布高亮定位、一键原生 DRC） | `npm run ext:build` → `extension/build/dist/jlc-pcb-fit-agent-ext_v0.4.0.eext` |
+| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 嘉立创风格暗色多层 PCB 渲染（`pcb-preview.js`）+ 同屏 AI Agent 硬件副驾 + 两点测距 + 真机选中定位 + 多模型评测看板 | `packages/ui-dashboard/test/ui-dashboard.test.js`（10 项） |
+| **L4 EDA 内嵌 AI 副驾** | `extension/` | 嘉立创 EDA 专业版内嵌 AI Agent 副驾（直连 `127.0.0.1:4173` + 画布图元选中缩放 `doSelectPrimitives` + 离线圆孔规则与精测） | `npm run ext:build` → `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext` |
 | **L4 标准 Skill & 评测** | `skills/jlc-pcb-fit/`、`benchmarks/` | 渐进式披露 `SKILL.md`、`C1`–`C5` 评测套件与公开/本地基准数据 | `benchmarks/eval-suite.mjs` |
 
 > **禁止修改的外部对照目录**：`D:\ptu建模\work\pcb-assembly-acceptance`、`D:\Antigravity\pcb-assembly-acceptance-v0.2.0`、`D:\ptu建模\work\pcb-revision-regression-demo`（仅可只读测试，禁止写入）。
@@ -28,15 +28,17 @@
 
 | 方法与路径 | 请求体关键字段 | 响应契约关键字段（前端强依赖） |
 | :--- | :--- | :--- |
-| `GET /api/status` | — | `{ ok, version: "0.4.0", project, repoRoot, cardDemoAvailable, eda: { available, connected, bridgeVersion, sessions }, fitAgentReady }` |
+| `GET /api/status` | — | `{ ok, version: "0.5.0", project, repoRoot, cardDemoAvailable, eda: { available, connected, bridgeVersion, sessions }, fitAgentReady }`（全部接口带 `Access-Control-Allow-Origin: *` 与 `OPTIONS 204`） |
 | `GET /api/providers` | — | `{ ok, providers: [{ id, label, baseUrl, apiKeyEnv, defaultModel, requiresApiKey, configured }] }`（**绝不返回明文 `apiKey`**） |
 | `GET /api/scenarios` | — | `{ ok, scenarios: [{ id, group, title, badge, badgeTone, simulated?, simulationNote?, summary, mode, expected }] }` |
-| `POST /api/run-scenario` | `{ scenarioId }` | `{ ok, scenarioId, simulated, simulationNote?, finalStatus, durationMs, beforeAnalysis, afterAnalysis, analysis, repair, trace, ecoItems, markers, markerMeta, htmlReport }` |
-| `POST /api/run-agent` | `{ task, oldPath, newProjectDir, newPcbMember?, stlPath, rulesPath?, rulesJson?, provider, model?, baseUrl?, apiKey?, runLiveDrc? }` | `{ ok, mode: "agent", simulated: false, finalStatus, summary, modelInfo, durationMs, ledger: { plan, constraints, trace, ecoItems, markers }, analysis, beforeAnalysis, afterAnalysis, repair, trace, ecoItems, markers, htmlReport }` |
+| `POST /api/run-scenario` | `{ scenarioId }` | `{ ok, scenarioId, simulated, simulationNote?, finalStatus, durationMs, beforeAnalysis, afterAnalysis, analysis, beforePcbScene, afterPcbScene, pcbScene, repair, trace, ecoItems, markers, markerMeta, htmlReport }` |
+| `POST /api/run-agent` | `{ task, oldPath, newProjectDir, newPcbMember?, stlPath, rulesPath?, rulesJson?, provider, model?, baseUrl?, apiKey?, runLiveDrc? }` | `{ ok, mode: "agent", simulated: false, finalStatus, summary, modelInfo, durationMs, ledger, analysis, beforeAnalysis, afterAnalysis, beforePcbScene, afterPcbScene, pcbScene, repair, trace, ecoItems, markers, htmlReport }` |
 | `POST /api/run-eval` | `{ provider, model?, baseUrl?, apiKey?, save? }` | `{ ok, savedFile, report: { schema, provider, model, totalCases, passedCases, passRate, highRiskBlockRate, rollbackIntegrityRate, cases } }` |
 | `GET /api/eval-results` | — | `{ ok, reports: [...] }`（同时兼容单模型 `jlc-pcb-fit-evaluation/v1` 与多模型汇总 `jlc-pcb-fit-evaluation-comparison/v1`） |
-| `POST /api/analyze-custom` | `{ oldPath, newPath, stlPath, rulesPath?, rulesJson? }` | `{ ok, finalStatus, analysis, beforeAnalysis, afterAnalysis: null, obstacleSummary, ecoItems, markers, htmlReport, trace }` |
+| `POST /api/analyze-custom` | `{ oldPath, newPath, stlPath, rulesPath?, rulesJson? }` | `{ ok, finalStatus, analysis, beforeAnalysis, afterAnalysis: null, beforePcbScene, afterPcbScene: null, pcbScene, obstacleSummary, ecoItems, markers, htmlReport, trace }` |
 | `POST /api/highlight-canvas` | `{ sessionId?, markers }` | `{ ok, sessionId, result }` |
+| `POST /api/eda-locate` | `{ sessionId?, primitiveIds?, netName?, markers?, clearFirst? }` | `{ ok, sessionId, result: { highlight, select } }`（官方 `doSelectPrimitives` + `zoomToSelectedPrimitives` + `doCrossProbeSelect`） |
+| `POST /api/eda-active-context` | `{ sessionId? }` | `{ ok, sessionId, context: { project, document, selectedIds } }` |
 
 ### 2.2 关键内部函数契约
 
