@@ -1,0 +1,232 @@
+import { createHash } from 'node:crypto';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { analyze, loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimAxisAlignedOutline } from '../../core-geometry/src/index.js';
+import { readPatchDocument } from '../../core-geometry/src/epcb2.js';
+import { compareDrcSnapshots, compareFormatValidation, runProjectPcbDrc } from './drc.js';
+
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const portable = (filename) => filename.replaceAll('\\', '/');
+
+async function resolveTarget(filename) {
+  const resolved = path.resolve(filename);
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    const parent = path.dirname(resolved);
+    if (error.code !== 'ENOENT' || parent === resolved) throw error;
+    return path.join(await resolveTarget(parent), path.basename(resolved));
+  }
+}
+
+function requireOutsideSource(source, target) {
+  const relative = path.relative(source, target);
+  if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+    throw new Error('Project copy must be outside the source project directory');
+  }
+}
+
+async function locateProjectFiles(copyDir, wantedMember) {
+  const manifests = (await readdir(copyDir, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && /\.eprj3$/i.test(entry.name));
+  if (manifests.length !== 1) throw new Error('Expected one .eprj3 manifest in the project directory');
+  const pcbDirectory = path.join(copyDir, 'pcb');
+  const members = (await readdir(pcbDirectory, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile() && /\.epcb2$/i.test(entry.name))
+    .map((entry) => portable(path.relative(copyDir, path.join(entry.parentPath, entry.name))))
+    .sort();
+  if (!members.length) throw new Error('The project has no pcb/*.epcb2 member');
+  const wanted = wantedMember === undefined ? members[0] : portable(wantedMember).replace(/^\.\//, '');
+  const matches = members.includes(wanted) ? [wanted] : members.filter((member) =>
+    !wanted.includes('/') && path.posix.basename(member) === wanted);
+  if (matches.length !== 1) throw new Error(`Expected one PCB member matching ${wanted}`);
+  const [pcbMember] = matches;
+  return { manifestPath: path.join(copyDir, manifests[0].name), pcbPath: path.join(copyDir, pcbMember), pcbMember };
+}
+
+async function populateProjectCopy(source, copyDir, wantedMember) {
+  try {
+    await cp(source, copyDir, {
+      recursive: true, force: false,
+      async filter(filename) {
+        if ((await lstat(filename)).isSymbolicLink()) throw new Error(`Project copy cannot contain linked paths: ${filename}`);
+        return true;
+      },
+    });
+    const files = await locateProjectFiles(copyDir, wantedMember);
+    const beforeBytes = await readFile(files.pcbPath);
+    return { copyDir, ...files, beforeSha256: digest(beforeBytes), beforeBytes };
+  } catch (error) {
+    await rm(copyDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function createProjectCopy(sourceProjectDir, targetCopyDir) {
+  const source = await realpath(sourceProjectDir);
+  const target = await resolveTarget(targetCopyDir);
+  requireOutsideSource(source, target);
+  await mkdir(path.dirname(target), { recursive: true });
+  await mkdir(target);
+  const { beforeBytes, ...copy } = await populateProjectCopy(source, target);
+  return copy;
+}
+
+async function replaceFile(filename, bytes) {
+  // Stage on the same volume and replace the complete file with a single rename.
+  const staging = await mkdtemp(path.join(path.dirname(filename), '.eda-stage-'));
+  const staged = path.join(staging, path.basename(filename));
+  try {
+    await writeFile(staged, bytes, { flag: 'wx' });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(staged, filename);
+        break;
+      } catch (error) {
+        if (attempt === 2 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+        await delay(50 * (attempt + 1));
+      }
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function restoreFile(filename, beforeBytes, beforeSha256) {
+  let current;
+  try {
+    current = await readFile(filename);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!current?.equals(beforeBytes)) await replaceFile(filename, beforeBytes);
+  const restoredSha256 = digest(await readFile(filename));
+  if (restoredSha256 !== beforeSha256) throw new Error(`Rollback hash mismatch for ${filename}`);
+  return restoredSha256;
+}
+
+function changedRecordIds(beforeText, afterText) {
+  const { board, lines } = readPatchDocument(beforeText);
+  const idsByLine = new Map(board.entries.map(({ index, id }) => [index, id]));
+  const modified = afterText.split(/(\r\n|\n|\r)/);
+  if (lines.length !== modified.length) throw new Error('The patch changed PCB record framing');
+  const ids = new Set();
+  for (const [index, line] of lines.entries()) {
+    if (line === modified[index]) continue;
+    if (!idsByLine.has(index)) throw new Error('The patch changed a line outside the active PCB records');
+    ids.add(idsByLine.get(index));
+  }
+  return [...ids];
+}
+
+async function completeValidation(client, filename) {
+  const report = await client.formatValidate(filename);
+  const { summary, problems } = report;
+  const total = summary?.error + summary?.warning + summary?.info;
+  if (report.ok && Array.isArray(problems) && Number.isSafeInteger(total) && total > problems.length) {
+    return client.formatValidate(filename, { maxProblems: total });
+  }
+  return report;
+}
+
+function requireGate(gates, name, result) {
+  gates[name] = result;
+  if (!result.passed) throw new Error(result.reason ?? `${name} gate failed`);
+}
+
+export async function executeGatedRepair({
+  baselinePath, candidateProjectDir, candidatePcbMember, stlPath, rules, action, client, workDir = process.cwd(),
+  runLiveDrc = true, headless = true, fallbackToVisible = true, minCopperClearanceMm = 0.3,
+  minEdgeClearanceMm = 0.3, extraMarginMm = 0.02,
+} = {}) {
+  if (!['patch-hole', 'patch-outline'].includes(action?.type)) throw new Error('Expected a patch-hole or patch-outline action');
+  const source = await realpath(candidateProjectDir);
+  const root = await resolveTarget(workDir);
+  requireOutsideSource(source, root);
+  await mkdir(root, { recursive: true });
+  const target = await mkdtemp(path.join(root, '.eda-repair-'));
+  const { copyDir, pcbPath: copyPcbPath, manifestPath, pcbMember, beforeBytes, beforeSha256 } =
+    await populateProjectCopy(source, target, candidatePcbMember);
+  const output = { ok: true, copyDir, copyPcbPath, beforeSha256 };
+  const gates = {};
+  if (!runLiveDrc) gates.drc = { skipped: true, passed: true };
+  let activeGate = 'geometry';
+  let beforeAnalyze, afterAnalyze, patch;
+
+  try {
+    const [baselineBoard, candidate, shell] = await Promise.all([
+      loadBoardFromPath(baselinePath), loadBoardFromPath(manifestPath, { pcbMember }), loadStlFromPath(stlPath),
+    ]);
+    beforeAnalyze = await analyze(baselineBoard, candidate, shell, rules);
+    activeGate = 'format';
+    const beforeFormat = await completeValidation(client, copyPcbPath);
+    const baselineFormat = compareFormatValidation(beforeFormat, beforeFormat);
+    if (!baselineFormat.passed) requireGate(gates, activeGate, baselineFormat);
+
+    const readDrc = () => runProjectPcbDrc(client, manifestPath, {
+      pcbUuid: candidate.id, headless, fallbackToVisible,
+    });
+    if (runLiveDrc) activeGate = 'drc';
+    const beforeDrc = runLiveDrc ? await readDrc() : null;
+    if (!(await readFile(copyPcbPath)).equals(beforeBytes)) {
+      throw new Error('The copied PCB changed during baseline collection');
+    }
+
+    activeGate = 'precheck';
+    const epcb2Text = textDecoder.decode(beforeBytes);
+    patch = action.type === 'patch-hole'
+      ? patchMoveNpthHole({ epcb2Text, holeId: action.holeId, targetXyMm: action.targetXyMm,
+        minCopperClearanceMm, minEdgeClearanceMm })
+      : patchTrimAxisAlignedOutline({ epcb2Text, baselineBoard, shellBytes: await shell.arrayBuffer(),
+        rules, minCopperClearanceMm, extraMarginMm });
+    if (!patch.safe || !patch.applied) {
+      const reason = patch.reason ?? 'The requested repair made no changes';
+      return {
+        ...output, status: 'blocked', committed: false, rolledBack: false, reason, conflicts: patch.conflicts ?? [],
+        afterSha256: beforeSha256, gates: { precheck: { passed: false, reason } }, beforeAnalyze,
+      };
+    }
+    const patchedRecordIds = changedRecordIds(epcb2Text, patch.patchedText);
+    gates.precheck = { passed: true, patchedRecordIds };
+    const patchedBytes = Buffer.from(patch.patchedText, 'utf8');
+    activeGate = 'format';
+    await replaceFile(copyPcbPath, patchedBytes);
+    const afterFormat = await completeValidation(client, copyPcbPath);
+    requireGate(gates, activeGate, compareFormatValidation(beforeFormat, afterFormat, patchedRecordIds));
+
+    activeGate = 'geometry';
+    afterAnalyze = await analyze(baselineBoard, await loadBoardFromPath(manifestPath, { pcbMember }), shell, rules);
+    const { status, pad_net_check: padNet } = afterAnalyze.result;
+    const lockEnabled = afterAnalyze.result.rules?.lock_professional_pad_nets;
+    requireGate(gates, activeGate, {
+      passed: status === 'pass' && (!lockEnabled || padNet?.changes?.length === 0),
+      status, padNetChanges: padNet?.changes ?? null,
+    });
+
+    if (runLiveDrc) {
+      activeGate = 'drc';
+      requireGate(gates, activeGate, compareDrcSnapshots(beforeDrc, await readDrc()));
+    }
+    const afterSha256 = digest(await readFile(copyPcbPath));
+    if (afterSha256 !== digest(patchedBytes)) throw new Error('The copied PCB changed during gate verification');
+    return {
+      ...output, status: 'repaired', committed: true, rolledBack: false, afterSha256, patch, gates, beforeAnalyze, afterAnalyze,
+    };
+  } catch (error) {
+    if (gates[activeGate]?.passed !== false) {
+      gates[activeGate] = { ...gates[activeGate], passed: false, error: error.message };
+    }
+    let restoredSha256;
+    try {
+      restoredSha256 = await restoreFile(copyPcbPath, beforeBytes, beforeSha256);
+    } catch (restoreError) {
+      throw new AggregateError([error, restoreError], `Could not verify PCB rollback at ${copyPcbPath}: ${restoreError.message}`);
+    }
+    return {
+      ...output, status: 'rolled_back', committed: false, rolledBack: true, failedGates: [activeGate],
+      restoredSha256, patch, gates, beforeAnalyze, afterAnalyze,
+    };
+  }
+}

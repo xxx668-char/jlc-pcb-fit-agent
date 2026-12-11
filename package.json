@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "node --test packages/*/test/*.test.js",
-    "fit:cli": "node packages/core-geometry/src/cli.js"
+    "fit:cli": "node packages/core-geometry/src/cli.js",
+    "eda:cli": "node packages/eda-bridge/src/cli.js"
   },
   "dependencies": {
     "jsts": "2.12.1",
