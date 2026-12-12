@@ -16,13 +16,14 @@ const { values } = parseArgs({ options: {
 const runLiveDrc = values['live-drc'];
 const out = path.resolve(values.out);
 const pro = path.join(import.meta.dirname, 'pro-datum');
+const dense = path.join(import.meta.dirname, 'four-layer-dense');
 const card = path.resolve(process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo');
 const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, cases: [] };
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
 
 async function protectSources(target) {
   const output = await resolvedPath(target);
-  for (const root of [pro, card, 'D:/ptu建模', 'D:/Antigravity/pcb-assembly-acceptance-v0.2.0']) {
+  for (const root of [pro, dense, card, 'D:/ptu建模', 'D:/Antigravity/pcb-assembly-acceptance-v0.2.0']) {
     const relative = path.relative(await resolvedPath(root), output);
     if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
       throw new Error('拒绝向源目录写入 ' + target);
@@ -78,7 +79,7 @@ async function verifyRepair(row, repair, { candidatePath, action, rules, rounded
     assert.equal(restoredSha256, beforeSha256);
     assert.equal(row.copySha256, beforeSha256);
   }
-  assert.equal(status, 'repaired', reason ?? JSON.stringify(gates));
+  assert.equal(status, 'repaired', reason ?? gates.drc?.error ?? JSON.stringify(gates));
   assert.ok(committed && !rolledBack && gates.precheck.passed);
   assert.equal(row.copySha256, afterSha256);
   assert.notEqual(afterSha256, beforeSha256);
@@ -131,6 +132,21 @@ async function exerciseCopy(row, { id, root, oldRev, newRev, member, config, stl
     baselinePath, candidateProjectDir, candidatePcbMember: member, stlPath, rules, action, client, workDir,
     runLiveDrc, headless: false,
   });
+  if (root === dense && newRev === 'RevB-inner-conflict') {
+    const { status, committed, rolledBack, beforeSha256, afterSha256, conflicts, gates, reason } = repair;
+    Object.assign(row, { status, committed, rolledBack, beforeSha256, afterSha256, conflicts, gates, reason });
+    row.copySha256 = await sha256(repair.copyPcbPath);
+    assert.equal(status, 'blocked', reason ?? gates.drc?.error);
+    assert.equal(gates.precheck.passed, false);
+    assert.equal(committed, false);
+    assert.equal(rolledBack, false);
+    for (const hash of [beforeSha256, afterSha256, row.copySha256, await sha256(candidatePath)]) {
+      assert.equal(hash, row.candidateSha256);
+    }
+    assert.deepEqual(conflicts.map(c => [c.id, c.layerId, c.netName, c.distance_mm]),
+      [['plane_3v3', 16, '3V3', 0.0984]]);
+    return;
+  }
   await verifyRepair(row, repair, { candidatePath, action, rules, rounded });
 }
 
@@ -160,12 +176,18 @@ async function runCase(spec, client, temp) {
     row.error = error.message;
     console.error(id, error.message);
   } finally {
+    try {
+      await client.closeOwnedSessions();
+    } catch (error) {
+      row.passed = false;
+      row.cleanupError = error.message;
+      console.error(id, '会话清理失败', error.message);
+    }
     row.durationMs = Date.now() - start;
   }
 }
 
-async function run(temp) {
-  const cli = createEdaCliClient({ tempDir: temp });
+async function run(temp, cli) {
   const executable = cli.detectExecutable();
   report.cli = { executable, available: Boolean(executable) };
   if (!executable) throw new Error('未检测到嘉立创 CLI，请检查 JLCEDA_CLI');
@@ -176,6 +198,9 @@ async function run(temp) {
   const datum = { root: pro, oldRev: 'RevA', newRev: 'RevB', member: 'pcb/PCB1.epcb2', config: 'fixed.json', stl: 'housing.stl' };
   await runCase({ ...datum, id: 'pro-datum-repair' }, client, temp);
   await runCase({ ...datum, id: 'pro-datum-rounded-repair', rounded: true }, client, temp);
+  for (const variant of ['safe', 'conflict']) {
+    await runCase({ ...datum, root: dense, id: 'four-layer-inner-' + variant, newRev: 'RevB-inner-' + variant }, client, temp);
+  }
   const demo = { root: card, oldRev: 'RevB', member: 'pcb/PCB2.epcb2', config: 'portable-examples/card.json', stl: 'B-Electronics-spacer.stl' };
   const present = await stat(card).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
@@ -192,7 +217,12 @@ try {
   await protectSources(os.tmpdir());
   const temp = await mkdtemp(path.join(os.tmpdir(), 'jlc-live-eda-'));
   try {
-    await run(temp);
+    const cli = createEdaCliClient({ tempDir: temp, isolatedProjectRoot: temp });
+    try {
+      await run(temp, cli);
+    } finally {
+      await cli.closeOwnedSessions();
+    }
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -202,11 +232,14 @@ try {
 }
 report.passedCases = report.cases.filter((row) => row.passed).length;
 report.skippedCases = report.cases.filter((row) => row.skipped).length;
-report.ok = !report.error && report.cases.length === 4 && report.cases.every((row) => row.passed || row.skipped);
-console.table(report.cases.map(({ id, skipped, passed, status, gates, sourceUnchanged, reason }) => ({
+report.ok = !report.error && report.cases.length === 6 && report.cases.every((row) => row.passed || row.skipped);
+report.failedCases = report.cases.filter(row => !row.passed && !row.skipped).length;
+console.log('通过', report.passedCases, '失败', report.failedCases, '跳过', report.skippedCases);
+console.table(report.cases.map(({ id, skipped, passed, status, gates, sourceUnchanged, reason, error, cleanupError, conflicts }) => ({
   id, result: skipped ? 'SKIP' : passed ? 'PASS' : 'FAIL', status: status ?? reason ?? '-',
   format: gates?.format?.passed ?? '-', geometry: gates?.geometry?.status ?? '-',
   drc: gates?.drc?.skipped ? 'SKIP' : gates?.drc?.passed ?? '-', sourceUnchanged,
+  detail: cleanupError ?? error?.split('\n')[0] ?? conflicts?.map(c => c.netName + ' / ' + c.id + ' / ' + c.distance_mm + ' mm').join(', ') ?? '',
 })));
 await mkdir(path.dirname(out), { recursive: true });
 await writeFile(out, JSON.stringify(report, null, 2) + '\n');

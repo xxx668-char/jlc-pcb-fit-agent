@@ -359,6 +359,16 @@ async function getScenarioCatalog() {
       expected: 'repaired',
     },
     {
+      id: 'four-layer-inner-block',
+      group: '高风险拦截与回滚',
+      title: '4层高密板·内电层(3V3)铺铜涉铜拦截',
+      badge: 'BLOCKED',
+      badgeTone: 'amber',
+      summary: '在含 Top/INNER_1(GND)/INNER_2(3V3)/Bottom 四层高密板上检出内电层铺铜冲突，Fail-Closed 拦截并精准定位 layerId:16 铜区与人工 ECO。',
+      mode: 'gated-repair',
+      expected: 'blocked',
+    },
+    {
       id: 'pro-datum-copper-block',
       group: '高风险拦截与回滚',
       title: '涉铜边缘冲突 (SIG_EDGE) 拦截 + ECO',
@@ -620,40 +630,48 @@ async function runScenario(scenarioId) {
       };
     }
 
-    if (scenarioId === 'pro-datum-copper-block') {
-      const rules = await readJson(path.join(proDir, 'fixed.json'));
+    const innerBlock = scenarioId === 'four-layer-inner-block';
+    if (innerBlock || scenarioId === 'pro-datum-copper-block') {
+      const fixture = innerBlock ? path.join(benchmarksDir, 'four-layer-dense') : proDir;
+      const rules = await readJson(path.join(fixture, 'fixed.json'));
       const copperSrc = path.join(runWorkDir, 'copper-src');
-      const copperCopy = await createProjectCopy(path.join(proDir, 'RevB'), copperSrc);
-      const traceLine =
-        JSON.stringify({ type: 'POLY', id: 'trace_sig_edge', ticket: 10 }) +
-        '||' +
-        JSON.stringify({
-          partitionId: null,
-          groupId: '',
-          layerId: 1,
-          locked: false,
-          zIndex: 6,
-          netName: 'SIG_EDGE',
-          width: 10,
-          path: [208, -40, 'L', 208, 40],
-          polyType: 'NORMAL',
-        }) +
-        '|\n';
-      const origText = await readFile(copperCopy.pcbPath, 'utf8');
-      await writeFile(copperCopy.pcbPath, origText.trimEnd() + '\n' + traceLine, 'utf8');
+      const copperCopy = await createProjectCopy(path.join(fixture, innerBlock ? 'RevB-inner-conflict' : 'RevB'), copperSrc);
+      if (!innerBlock) {
+        const traceLine =
+          JSON.stringify({ type: 'POLY', id: 'trace_sig_edge', ticket: 10 }) +
+          '||' +
+          JSON.stringify({
+            partitionId: null,
+            groupId: '',
+            layerId: 1,
+            locked: false,
+            zIndex: 6,
+            netName: 'SIG_EDGE',
+            width: 10,
+            path: [208, -40, 'L', 208, 40],
+            polyType: 'NORMAL',
+          }) +
+          '|\n';
+        const origText = await readFile(copperCopy.pcbPath, 'utf8');
+        await writeFile(copperCopy.pcbPath, origText.trimEnd() + '\n' + traceLine, 'utf8');
+      }
 
       step('plan', 'planner', '制定计划：分析 RevB 越界并尝试安全内缩，若裁剪路径触及铜层走线则立即中止自动修改并生成 ECO 清单。');
-      step('act', 'scan_copper_obstacles', '扫描顶层/底层/内层铜箔与器件障碍，发现目标裁切净距区内存在 Top Layer 走线 SIG_EDGE。', 'warn');
       const repair = await executeGatedRepair({
-        baselinePath: path.join(proDir, 'RevA'),
+        baselinePath: path.join(fixture, 'RevA'),
         candidateProjectDir: copperSrc,
-        stlPath: path.join(proDir, rules.case_stl),
+        stlPath: path.join(fixture, rules.case_stl),
         rules,
         action: { type: 'patch-outline' },
         client: edaClient,
         workDir: path.join(runWorkDir, 'copper-block'),
         runLiveDrc: false,
       });
+      if (repair.status !== 'blocked' || !repair.conflicts?.length) {
+        throw new Error(repair.reason || '预期的涉铜拦截未发生');
+      }
+      step('act', 'scan_copper_obstacles', repair.conflicts.map((c) =>
+        `图层 ${c.layerId} · ${c.netName} · ${c.id} · 净距 ${c.distance_mm} mm`).join('，'), 'warn');
       step('reflect', 'safety-guard', `预检触发高风险拦截（${repair.reason}）：严禁盲改铜箔走线，副本字节保持 0 改动（SHA-256 一致），已转出人工 ECO。`, 'warn');
       const { markers, metadata: markerMeta } = buildViolationMarkers({
         acceptanceResult: repair.beforeAnalyze,
@@ -666,7 +684,7 @@ async function runScenario(scenarioId) {
         ok: true,
         scenarioId,
         simulated: false,
-        finalStatus: 'blocked',
+        finalStatus: repair.status,
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: null,

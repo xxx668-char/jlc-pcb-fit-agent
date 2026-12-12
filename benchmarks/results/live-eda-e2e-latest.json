@@ -1,6 +1,6 @@
 {
   "schema": "jlc-pcb-fit-live-eda/v1",
-  "timestamp": "2026-12-12T01:27:28.046Z",
+  "timestamp": "2026-12-12T01:40:38.430Z",
   "runLiveDrc": false,
   "cases": [
     {
@@ -71,7 +71,7 @@
         "RevB/pcb/PCB1.epcb2": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458"
       },
       "sourceUnchanged": true,
-      "durationMs": 583
+      "durationMs": 659
     },
     {
       "id": "pro-datum-rounded-repair",
@@ -141,7 +141,129 @@
         "RevB/pcb/PCB1.epcb2": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458"
       },
       "sourceUnchanged": true,
-      "durationMs": 568
+      "durationMs": 579
+    },
+    {
+      "id": "four-layer-inner-safe",
+      "passed": true,
+      "sourceBefore": {
+        "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
+        "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
+        "RevA/RevA.eprj3": "4541c06ca83bfe88a00c00db2325c8ac3501cba7555c1c960ba6d26a394c3fa6",
+        "RevA/pcb/PCB1.epcb2": "13ab96fb7c162c54e6b99a8208b70a251fc968b4924ceac535370806e7160f4e",
+        "RevB-inner-safe/RevB-inner-safe.eprj3": "0e671592185b208053ef08e3c7bcd83b36e370e38f4294af581174c88d206c52",
+        "RevB-inner-safe/pcb/PCB1.epcb2": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca"
+      },
+      "candidateSha256": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+      "action": {
+        "type": "patch-outline"
+      },
+      "status": "repaired",
+      "committed": true,
+      "rolledBack": false,
+      "beforeSha256": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+      "afterSha256": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4",
+      "gates": {
+        "drc": {
+          "skipped": true,
+          "passed": true
+        },
+        "precheck": {
+          "passed": true,
+          "patchedRecordIds": [
+            "e1"
+          ]
+        },
+        "format": {
+          "passed": true,
+          "beforeSummary": {
+            "error": 0,
+            "warning": 0,
+            "info": 0,
+            "byCode": {}
+          },
+          "afterSummary": {
+            "error": 0,
+            "warning": 0,
+            "info": 0,
+            "byCode": {}
+          },
+          "addedErrors": [],
+          "addedWarnings": [],
+          "patchedProblems": []
+        },
+        "geometry": {
+          "passed": true,
+          "status": "pass",
+          "padNetChanges": null
+        }
+      },
+      "copySha256": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4",
+      "clearanceMm": [
+        0.12
+      ],
+      "sourceAfter": {
+        "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
+        "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
+        "RevA/RevA.eprj3": "4541c06ca83bfe88a00c00db2325c8ac3501cba7555c1c960ba6d26a394c3fa6",
+        "RevA/pcb/PCB1.epcb2": "13ab96fb7c162c54e6b99a8208b70a251fc968b4924ceac535370806e7160f4e",
+        "RevB-inner-safe/RevB-inner-safe.eprj3": "0e671592185b208053ef08e3c7bcd83b36e370e38f4294af581174c88d206c52",
+        "RevB-inner-safe/pcb/PCB1.epcb2": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca"
+      },
+      "sourceUnchanged": true,
+      "durationMs": 613
+    },
+    {
+      "id": "four-layer-inner-conflict",
+      "passed": true,
+      "sourceBefore": {
+        "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
+        "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
+        "RevA/RevA.eprj3": "4541c06ca83bfe88a00c00db2325c8ac3501cba7555c1c960ba6d26a394c3fa6",
+        "RevA/pcb/PCB1.epcb2": "13ab96fb7c162c54e6b99a8208b70a251fc968b4924ceac535370806e7160f4e",
+        "RevB-inner-conflict/RevB-inner-conflict.eprj3": "08cb88e1adc52f64c3f86fea5ffe67e22305103a7f1c7a19dd4b6ca02cfc8898",
+        "RevB-inner-conflict/pcb/PCB1.epcb2": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+      },
+      "candidateSha256": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+      "action": {
+        "type": "patch-outline"
+      },
+      "status": "blocked",
+      "committed": false,
+      "rolledBack": false,
+      "beforeSha256": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+      "afterSha256": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+      "conflicts": [
+        {
+          "id": "plane_3v3",
+          "type": "FILL",
+          "layerId": 16,
+          "netName": "3V3",
+          "distance_mm": 0.0984,
+          "center_mm": [
+            3.0734,
+            0
+          ]
+        }
+      ],
+      "gates": {
+        "precheck": {
+          "passed": false,
+          "reason": "新板边会裁切图元或使板边净距不足"
+        }
+      },
+      "reason": "新板边会裁切图元或使板边净距不足",
+      "copySha256": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+      "sourceAfter": {
+        "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
+        "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
+        "RevA/RevA.eprj3": "4541c06ca83bfe88a00c00db2325c8ac3501cba7555c1c960ba6d26a394c3fa6",
+        "RevA/pcb/PCB1.epcb2": "13ab96fb7c162c54e6b99a8208b70a251fc968b4924ceac535370806e7160f4e",
+        "RevB-inner-conflict/RevB-inner-conflict.eprj3": "08cb88e1adc52f64c3f86fea5ffe67e22305103a7f1c7a19dd4b6ca02cfc8898",
+        "RevB-inner-conflict/pcb/PCB1.epcb2": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+      },
+      "sourceUnchanged": true,
+      "durationMs": 314
     },
     {
       "id": "RevC-test-hole-0p8mm",
@@ -228,7 +350,7 @@
         "RevC-test-hole-0p8mm/pcb/PCB2.epcb2": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70"
       },
       "sourceUnchanged": true,
-      "durationMs": 710
+      "durationMs": 708
     },
     {
       "id": "RevC-test-net",
@@ -273,7 +395,7 @@
         "RevC-test-net/pcb/PCB2.epcb2": "30f4fe14beeb4ae60422fc199b25fb9e36fc09bc3de42162f8ac87c1ddaaa6c1"
       },
       "sourceUnchanged": true,
-      "durationMs": 43
+      "durationMs": 59
     }
   ],
   "cli": {
@@ -281,7 +403,8 @@
     "available": true,
     "version": "4.1.126.e878aa07"
   },
-  "passedCases": 4,
+  "passedCases": 6,
   "skippedCases": 0,
-  "ok": true
+  "ok": true,
+  "failedCases": 0
 }

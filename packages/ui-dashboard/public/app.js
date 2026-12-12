@@ -3,6 +3,7 @@ const svg = $('cadSvg');
 const MM_PER_MIL = 0.0254;
 
 const LAYER_NAMES = {
+  15: 'INNER_1 (15)', 16: 'INNER_2 (16)',
   1: '顶层 TopLayer (1)',
   2: '底层 BottomLayer (2)',
   3: '顶层丝印 TopSilk (3)',
@@ -451,7 +452,7 @@ function renderCad(resetZoom = false) {
       const key = `track:${tr.id}`;
       state.primIndex.set(key, { kind: 'track', ...tr });
       const strokeW = Math.max(tr.widthMm || sw, sw * 0.95);
-      const col = tr.isConflict ? '#fbbf24' : tr.layerId === 1 ? '#ff3333' : '#c084fc';
+      const col = tr.isConflict ? '#fbbf24' : tr.layerId === 1 ? '#ff3333' : '#a855f7';
       out.push(
         `<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" opacity="0.94" />`
       );
@@ -1114,6 +1115,17 @@ function syncContextForScenario(scenarioId) {
       newPcbMember: 'pcb/PCB2.epcb2',
       rulesJson: '',
     };
+  } else if (scenarioId === 'four-layer-inner-block') {
+    const dir = root + '/benchmarks/four-layer-dense';
+    state.activeContext = {
+      label: '四层板 RevA → RevB-inner-conflict · housing.stl',
+      oldPath: dir + '/RevA',
+      newProjectDir: dir + '/RevB-inner-conflict',
+      stlPath: dir + '/housing.stl',
+      rulesPath: dir + '/fixed.json',
+      newPcbMember: 'pcb/PCB1.epcb2',
+      rulesJson: '',
+    };
   } else if (scenarioId.startsWith('pro-datum-')) {
     const isShift = scenarioId === 'pro-datum-origin-shift';
     const isRounded = scenarioId === 'pro-datum-rounded-repair';
@@ -1520,6 +1532,7 @@ async function init() {
     const preferred = [
       { id: 'card-demo-hole-drift', label: '双层板·孔漂移' },
       { id: 'card-demo-net-drift', label: '双层板·BT1.2换网' },
+      { id: 'four-layer-inner-block', label: '4层板·内层铺铜拦' },
       { id: 'pro-datum-copper-block', label: 'SIG_EDGE·涉铜拦' },
       { id: 'pro-datum-repair', label: 'RevB·自动内缩' },
       { id: 'pro-datum-rounded-repair', label: '圆角板·自动内缩' },

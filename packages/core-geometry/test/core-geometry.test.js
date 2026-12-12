@@ -645,3 +645,37 @@ test('raw_origin 旋转后第二片岛屿切出凹口，即使包围盒不变也
   assert.equal(blocked.conflicts[0].id, 'corner-pad');
   assert.ok(Math.abs(blocked.conflicts[0].distance_mm - 0.20545) < 0.0001);
 });
+
+test('四层板只拦截 INNER_2 的 3V3 铜区，退让后可内缩', async () => {
+  const root = path.resolve(datum, '../four-layer-dense');
+  const baselineBoard = await loadBoardFromPath(path.join(root, 'RevA'));
+  const rules = await asJson(path.join(root, 'fixed.json'));
+  const shell = await loadStlFromPath(path.join(root, rules.case_stl));
+  const shellBytes = await shell.arrayBuffer();
+  assert.equal((await analyze(baselineBoard, baselineBoard, shell, rules)).result.status, 'pass');
+  for (const variant of ['conflict', 'safe']) {
+    const epcb2Text = await readFile(pcbPath(path.join(root, 'RevB-inner-' + variant)), 'utf8');
+    const scan = scanPcbObstacles(epcb2Text);
+    assert.deepEqual(scan.unknownCopperPrimitives, []);
+    assert.ok(scan.holes.some(h => !h.plated));
+    assert.equal(scan.obstacles.filter(o => o.type === 'VIA').length, 12);
+    for (const layer of [1, 15, 16, 2]) {
+      assert.ok(scan.obstacles.some(o => o.type === 'POLY' && o.layerId === layer));
+    }
+    const planes = scan.obstacles.filter(o => o.type === 'FILL');
+    assert.deepEqual(planes.map(o => [o.layerId, o.netName]), [[15, 'GND'], [16, '3V3']]);
+    const patch = patchTrimOutline({ baselineBoard, epcb2Text, shellBytes, rules });
+    if (variant === 'conflict') {
+      assert.equal(patch.safe, false);
+      assert.equal(patch.applied, false);
+      assert.deepEqual(patch.conflicts, [{
+        id: 'plane_3v3', type: 'FILL', layerId: 16, netName: '3V3', distance_mm: 0.0984, center_mm: [3.0734, 0],
+      }]);
+    } else {
+      assert.ok(patch.safe && patch.applied);
+      const right = scanPcbObstacles(patch.patchedText).outline.shape.getEnvelopeInternal().getMaxX();
+      assert.ok(planes.every(p => right - p.geometry.getEnvelopeInternal().getMaxX() >= 0.8));
+      assert.equal((await analyze(baselineBoard, await asBoard(patch.patchedText), shell, rules)).result.status, 'pass');
+    }
+  }
+});

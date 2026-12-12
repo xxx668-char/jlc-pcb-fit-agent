@@ -77,7 +77,7 @@ function cliError(command, raw) {
   return error;
 }
 
-export function createEdaCliClient({ executable, execRunner, tempDir = process.cwd() } = {}) {
+export function createEdaCliClient({ executable, execRunner, tempDir = process.cwd(), isolatedProjectRoot } = {}) {
   const runner = execRunner ?? defaultRunner;
   const codeDirectory = path.resolve(tempDir);
   const ownedSessions = new Set();
@@ -118,8 +118,14 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
         encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024,
       });
     } catch (error) {
-      if (error.killed && error.signal === 'SIGTERM' && error.code == null) {
-        throw Object.assign(new Error(`${command}: CLI process timed out`, { cause: error }), { code: 'ETIMEDOUT' });
+      if ((error.killed && error.code == null) || error.code === 'ETIMEDOUT') {
+        const timeout = new Error(`${command}: CLI process timed out`, { cause: error });
+        timeout.code = 'ETIMEDOUT';
+        // A launcher can time out after reporting a newly allocated session.
+        if (command === 'open' && error.stdout) {
+          try { timeout.raw = parseEnvelope(error.stdout); } catch { /* partial stdout */ }
+        }
+        throw timeout;
       }
       // The CLI may set a process exit code and still return an actionable error envelope.
       if (!error.stdout) throw error;
@@ -181,6 +187,34 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
     return result;
   }
 
+  async function closeOwnedSessions() {
+    const errors = [];
+    for (const id of [...ownedSessions]) {
+      try {
+        await closeSession(id);
+      } catch (error) {
+        errors.push(new Error(`session ${id}: ${error.message}`, { cause: error }));
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, errors.map(e => e.message).join(', '));
+  }
+
+  // Only recover by exact manifest path inside a caller-owned, unique scratch tree.
+  // A session-list diff or project title alone could target another CLI user.
+  async function recoverOpen(filename) {
+    if (!isolatedProjectRoot) return;
+    const relative = path.relative(isolatedProjectRoot, filename);
+    if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return;
+    const { value } = await sessionList();
+    const sessions = Array.isArray(value) ? value : value?.sessions;
+    const matches = sessions?.filter(s => {
+      const file = s.projectPath ?? s.path;
+      return s.origin === 'cli' && typeof file === 'string' && path.isAbsolute(file)
+        && path.relative(filename, file) === '';
+    });
+    if (matches?.length === 1) return matches[0].sessionId ?? matches[0].id;
+  }
+
   async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = true, mountTimeoutMs = 15000 } = {}) {
     const readyTimeoutMs = projectReadyTimeoutMs;
     const timeoutMs = mountTimeoutMs + readyTimeoutMs + 5000;
@@ -190,14 +224,37 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
     const filename = path.resolve(projectEprj3Path);
     const modes = headless && fallbackToVisible ? [true, false] : [headless];
     for (const hidden of modes) {
-      const { value: opened } = await run(['open', '--path', filename, '--headless', String(hidden)]);
-      const id = opened?.sessionId;
-      if (typeof id !== 'string' && typeof id !== 'number') throw new Error('open returned no session ID');
-      if (opened.origin === 'user') throw new Error(`open returned user session ${id}`);
-      const sessionId = String(id);
-      // A successful native open creates a new CLI-origin session.
-      ownedSessions.add(sessionId);
+      let sessionId, failure, transferred = false;
       try {
+        let opened;
+        try {
+          ({ value: opened } = await run(['open', '--path', filename, '--headless', String(hidden)]));
+        } catch (error) {
+          failure = error;
+          opened = [error.raw?.value, error.raw?.error?.data, error.raw?.error]
+            .find(item => item?.sessionId != null);
+        }
+        if (opened?.sessionId == null) {
+          failure ??= new Error('open returned no session ID');
+          let recovered;
+          try {
+            recovered = await recoverOpen(filename);
+          } catch (lookupError) {
+            throw new AggregateError([failure, lookupError],
+              `${failure.message}. Cannot verify session cleanup: ${lookupError.message}`);
+          }
+          if (recovered == null) throw failure;
+          opened = { sessionId: recovered, origin: 'cli' };
+        }
+        const id = opened?.sessionId;
+        if (!(typeof id === 'string' && id.trim()) && !Number.isSafeInteger(id)) {
+          throw new Error('open returned no session ID');
+        }
+        if (opened.origin === 'user') throw new Error(`open returned user session ${id}`);
+        if (opened.origin != null && opened.origin !== 'cli') throw new Error('Unknown session origin');
+        sessionId = String(id);
+        ownedSessions.add(sessionId);
+        if (failure) throw failure;
         const mounted = await invoke(sessionId, waitForProject, { timeoutMs, args: { mountTimeoutMs, readyTimeoutMs } });
         if (mounted?.ready === false) {
           const error = new Error(`Timed out waiting for project ${mounted.phase === 'mount' ? 'mount' : 'readiness'}: ${filename}`);
@@ -207,20 +264,26 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
         if (mounted?.ready !== true || !mounted.project?.uuid || !Array.isArray(mounted.pcbs)) {
           throw new Error('Project readiness check returned incomplete project information');
         }
+        transferred = true; // runProjectPcbDrc takes over cleanup on success.
         return { sessionId, headless: hidden, project: mounted.project, pcbs: mounted.pcbs };
       } catch (error) {
-        try {
-          await closeSession(sessionId);
-        } catch (closeError) {
-          throw new AggregateError([error, closeError], `Could not close session ${sessionId}: ${closeError.message}`);
-        }
+        failure = error;
         const timedOut = ['PROJECT_NOT_READY', 'REQUEST_TIMEOUT', 'ETIMEDOUT'].includes(error.code);
-        if (!(hidden && fallbackToVisible && timedOut)) throw error;
+        if (!(sessionId && hidden && fallbackToVisible && timedOut)) throw error;
+      } finally {
+        if (sessionId && !transferred) {
+          try {
+            await closeSession(sessionId);
+          } catch (closeError) {
+            throw new AggregateError([failure, closeError],
+              `${failure.message}. Could not close session ${sessionId}: ${closeError.message}`);
+          }
+        }
       }
     }
   }
 
-  return { detectExecutable, doctor, modeQuery, sessionList, formatValidate, openProject, invoke, closeSession };
+  return { detectExecutable, doctor, modeQuery, sessionList, formatValidate, openProject, invoke, closeSession, closeOwnedSessions };
 }
 
 // Use the installed validator without starting a desktop session or sharing its profile.

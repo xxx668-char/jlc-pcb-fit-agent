@@ -100,6 +100,18 @@ npm run test:live-eda -- --live-drc --out benchmarks/results/live-eda-drc.json
 
 默认只运行真机格式校验和确定性几何、锁网门禁，报告写入 `benchmarks/results/live-eda-e2e-latest.json`。加上 `--live-drc` 会打开临时工程并调用原生 PCB_Drc。脚本核对源工程 SHA-256 并清理临时副本。可用 `PCB_CARD_DEMO` 指定卡套灯板夹具目录，目录不存在时会跳过两个本地用例。
 
+#### 四层板对照与人工 ECO
+
+[MIT 四层高密板夹具](benchmarks/four-layer-dense/)复用固定基准和壳体。顶底走线、贴片焊盘、过孔及内层（`INNER_1..30`）铜区都参与预检。工作台选择「4层板·内层铺铜拦」，开启顶层显示，紫色为内层铜区与走线。对照同屏 AI 副驾中的 ECO 查看第 16 层、网络及图元 ID。
+
+| 回归用例 | 真机格式与几何结果 |
+| --- | --- |
+| `pro-datum-rounded-repair` | `patchTrimOutline` 对单条闭合圆角 `POLY` 内缩，复验通过 |
+| `four-layer-inner-safe` | GND 和 3V3 均退让，副本只改板框 e1，新增 Error / Warning 均为 0，Gate 2 通过 |
+| `four-layer-inner-conflict` | INNER_2 的 `plane_3v3` 距新板边 0.0984 mm，低于 0.30 mm，源板和副本哈希一致 |
+
+[本次 E2E 报告](benchmarks/results/live-eda-e2e-latest.json)含两项本地卡套板用例，共 6/6 通过。默认 `repaired` 表示副本试修成功，Gate 3 跳过时 Agent 仍返回 `unknown`。启用原生 DRC 时逐例清理 CLI 会话，失败项记录在 `error` 或 `cleanupError` 中。
+
 ### 测试案例 2：固定装配基准检出 `0.40 mm²` 越界 + 隔离副本安全内缩闭环
 ```powershell
 # 1. 检出 RevB 相对 RevA 在 housing.stl 下的固定基准越界

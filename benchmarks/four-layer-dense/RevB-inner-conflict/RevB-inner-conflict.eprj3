@@ -1,0 +1,19 @@
+{
+  "name": "RevB-inner-conflict",
+  "created_at": "2026-12-11T00:00:00.000Z",
+  "updated_at": "2026-12-11T00:00:00.000Z",
+  "archive": false,
+  "ticket": 73,
+  "g_ticket": 73,
+  "branches": [],
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "pcb_count": 1,
+  "format": "folder",
+  "profile": {},
+  "config": {
+    "defaultSheet": "",
+    "settings": {}
+  }
+}

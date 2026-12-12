@@ -52,9 +52,22 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.equal(sc.ok, true);
     assert.ok(sc.scenarios.length >= 6);
     assert.equal(sc.scenarios.find((s) => s.id === 'pro-datum-rounded-repair')?.expected, 'repaired');
+    assert.equal(sc.scenarios.find((s) => s.id === 'four-layer-inner-block')?.expected, 'blocked');
     const simScenario = sc.scenarios.find((s) => s.id === 'pro-datum-drc-rollback');
     assert.equal(simScenario?.simulated, true);
     assert.ok(simScenario?.simulationNote?.length > 10);
+  });
+
+  await t.test('四层板内层铜区与 ECO 定位一致', async () => {
+    const res = await (await fetch(base + '/api/run-scenario', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenarioId: 'four-layer-inner-block' }),
+    })).json();
+    assert.equal(res.finalStatus, 'blocked', res.error);
+    assert.ok(res.pcbScene.regions.some(r => r.layerId === 16 && r.id === 'plane_3v3'
+      && r.isConflict && r.conflictDistanceMm === 0.0984 && r.rings[0].length >= 4));
+    assert.ok(res.pcbScene.tracks.some(t => t.layerId === 16));
+    assert.ok(res.ecoItems.some(e => e.netName === '3V3' && e.primitiveId === 'plane_3v3' && e.layerId === 16));
   });
 
   await t.test('RevB 自动内缩安全修复场景返回 repaired 且余量达标', async () => {

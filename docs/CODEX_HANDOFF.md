@@ -11,10 +11,10 @@
 
 | 层级 | 目录 | 职责 | 自动化测试 |
 | :--- | :--- | :--- | :--- |
-| **L1 几何与安全预检** | `packages/core-geometry/` | STL 多截面切片、5 种装配基准、圆孔/焊盘锁网、`.epcb2` 铜箔/器件障碍扫描、白名单无损修补 | `packages/core-geometry/test/core-geometry.test.js`（36 项） |
-| **L2 EDA 桥接与门禁** | `packages/eda-bridge/` | `lceda-pro` CLI 封装、隔离副本克隆、三重门禁（Gate 1 格式 / Gate 2 几何锁网 / Gate 3 原生 `PCB_Drc`）、SHA-256 原子回滚、画布高亮标记 | `packages/eda-bridge/test/eda-bridge.test.js`（27 项） |
+| **L1 几何与安全预检** | `packages/core-geometry/` | STL 多截面切片、5 种装配基准、圆孔/焊盘锁网、`.epcb2` 铜箔/器件障碍扫描（含 4 层板内电层）、白名单无损修补（矩形 + 圆角/多边形） | `packages/core-geometry/test/core-geometry.test.js`（40+ 项） |
+| **L2 EDA 桥接与门禁** | `packages/eda-bridge/` | `lceda-pro` CLI 封装与异常会话回收、隔离副本克隆、三重门禁、SHA-256 原子回滚、画布高亮标记 | `packages/eda-bridge/test/eda-bridge.test.js`（30+ 项） |
 | **L3 智能体编排层** | `packages/fit-agent/` | Hello-Agents 范式（Plan-and-Solve / ReAct / Reflection）、`ConstraintLedger`、8 厂商 OpenAI 兼容客户端、结构化 ECO 与证据包 | `packages/fit-agent/test/fit-agent.test.js`（20 项） |
-| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 嘉立创风格暗色多层 PCB 渲染（`pcb-preview.js`）+ 同屏 AI Agent 硬件副驾 + 两点测距 + 真机选中定位 + 圆角板框自动内缩演示 + 多模型评测看板 | `packages/ui-dashboard/test/ui-dashboard.test.js`（12 项） |
+| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 嘉立创风格暗色多层 PCB 渲染（`pcb-preview.js`）+ 同屏 AI Agent 硬件副驾 + 两点测距 + 真机选中定位 + 圆角/4层板演示 + 多模型评测看板 | `packages/ui-dashboard/test/ui-dashboard.test.js`（13 项） |
 | **L4 EDA 内嵌 AI 副驾** | `extension/` | 嘉立创 EDA 专业版内嵌 AI Agent 副驾（直连 `127.0.0.1:4173` + 画布图元选中缩放 `doSelectPrimitives` + 离线圆孔规则与精测） | `npm run ext:build` → `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext` |
 | **L4 标准 Skill & 评测** | `skills/jlc-pcb-fit/`、`benchmarks/` | 渐进式披露 `SKILL.md`、`C1`–`C5` 评测套件与公开/本地基准数据 | `benchmarks/eval-suite.mjs` |
 
@@ -91,6 +91,8 @@
   - 导入 `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext`，实测 AI Agent 实时副驾连接 `http://127.0.0.1:4173`、画布 `doSelectPrimitives` 选中缩放、可视化圆孔规则增删改与一键运行原生 DRC。
 
 ### P2 · 工程稳健性与发布前清理
-- **补充多层高密开源板回归夹具**：从 OSHWHub 选取 1–2 个 MIT/Apache 许可的 4 层板工程，验证复杂铺铜/过孔/盲埋孔场景下 `scanPcbObstacles` 的误报与漏报率（确认未知铜图元一律 Fail-Closed）。
-- **依赖安全审计清理**：检查 `npm audit` 中的 `esbuild`（仅 `devDependencies`，不影响运行时与扩展产物）是否有无破坏升级版本（根 `package.json` 已同步至 `0.5.0`）。
-- **演示素材准备**：录制 Web 同屏多层 PCB + AI 副驾工作台与嘉立创专业版联动演示视频，整理至 `docs/PROPOSAL_SUBMISSION.md`，待用户确认后再创建 GitHub 仓库并推送。
+- **✅ 已完成 4 层高密 PCB 回归夹具与内电层保护验证（全栈 107/107 PASS）**：
+  - 新增 MIT 许可夹具 `benchmarks/four-layer-dense/`（含 Top `1`、`INNER_1` `15 (GND)`、`INNER_2` `16 (3V3)`、Bottom `2`、过孔、焊盘与安装孔），实测精准拦截 `3V3 / plane_3v3 (0.0984 mm)`，退让后通过真机格式门禁并安全修补至 `0.12 mm`，同时接入 Web 工作台场景 `four-layer-inner-block`（`4层板·内层铺铜拦`）与 `npm run test:live-eda`（6/6 PASS）。
+- **✅ 依赖安全审计**：`npm audit --omit=dev` 运行期依赖 **0 vulnerabilities**（`esbuild` 仅作用于本地扩展构建 `devDependencies`）。
+- **✅ 赛题与 Skill 文档同步**：已同步更新 `README.md`、`docs/PROPOSAL_SUBMISSION.md`、`skills/jlc-pcb-fit/SKILL.md` 与 `skills/jlc-pcb-fit/references/commands.md`。
+- **演示素材与发布**：待用户用真实厂商 API Key 跑完 `C1`–`C5` 多模型对比榜并录制演示视频后，再由用户决定创建 GitHub 仓库与推送。

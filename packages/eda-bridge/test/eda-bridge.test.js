@@ -700,3 +700,90 @@ test('圆角 RevB 仅修改隔离副本 e1，格式与几何门禁提交后两�
   assert.deepEqual(await snapshot(candidateProjectDir), source);
   assert.deepEqual(await snapshot(revB), original);
 });
+
+test('四层高密板副本门禁：3V3 拦截保持字节，安全板仅改 e1', async t => {
+  const root = path.resolve(benchmarkDir, '../four-layer-dense');
+  for (const variant of ['conflict', 'safe']) {
+    const mock = await mockRepair(t);
+    const candidateProjectDir = path.join(root, 'RevB-inner-' + variant);
+    const source = path.join(candidateProjectDir, pcbMember);
+    const bytes = await readFile(source);
+    const result = await repair(mock, {
+      baselinePath: path.join(root, 'RevA'), candidateProjectDir,
+      stlPath: path.join(root, 'housing.stl'), rules: JSON.parse(await readFile(path.join(root, 'fixed.json'))),
+    });
+    assert.deepEqual(await readFile(source), bytes);
+    assert.equal(result.beforeSha256, sha256(bytes));
+    const copy = await readFile(result.copyPcbPath);
+    assert.equal(sha256(copy), result.afterSha256);
+    if (variant === 'conflict') {
+      assert.equal(result.status, 'blocked');
+      assert.equal(result.committed, false);
+      assert.equal(result.rolledBack, false);
+      assert.deepEqual(copy, bytes);
+      assert.deepEqual(result.conflicts.map(c => [c.id, c.layerId, c.netName, c.distance_mm]),
+        [['plane_3v3', 16, '3V3', 0.0984]]);
+    } else {
+      assert.equal(result.status, 'repaired', result.reason);
+      assert.notEqual(result.beforeSha256, result.afterSha256);
+      assert.deepEqual(result.gates.precheck.patchedRecordIds, ['e1']);
+      assert.deepEqual(result.gates.format.addedErrors, []);
+      assert.deepEqual(result.gates.format.addedWarnings, []);
+      assert.equal(result.gates.geometry.status, 'pass');
+      assert.equal(result.gates.drc.addedCount, 0);
+    }
+  }
+});
+
+test('open、挂载与 DRC 超时均销毁本次会话，关闭失败可重试', async t => {
+  const tempDir = await temp(t);
+  for (const phase of ['open', 'mount', 'drc', 'close']) {
+    const closes = [];
+    let calls = 0;
+    const client = createEdaCliClient({ executable: 'fake', tempDir, execRunner: async (_, argv) => {
+      if (argv[0] === 'open') {
+        const response = resultFor({ sessionId: phase, origin: 'cli' });
+        if (phase === 'open') throw Object.assign(new Error('timeout'), response, { killed: true });
+        return response;
+      }
+      if (argv[0] === 'invoke') {
+        if (++calls === 1 && phase !== 'mount') {
+          return resultFor({ ready: true, project: { uuid: 'p' }, pcbs: [{ uuid: 'board' }] });
+        }
+        throw Object.assign(new Error('timeout'), { killed: true });
+      }
+      assert.equal(argv[1], 'close');
+      closes.push(flag(argv, '--session'));
+      if (phase === 'close' && closes.length === 1) throw new Error('bridge busy');
+      return resultFor({ status: 'closed' });
+    } });
+    await assert.rejects(runProjectPcbDrc(client, 'copy.eprj3', { headless: false }),
+      phase === 'close' ? /bridge busy/ : /timed out/);
+    assert.deepEqual(closes, [phase]);
+    await client.closeOwnedSessions();
+    assert.deepEqual(closes, phase === 'close' ? [phase, phase] : [phase]);
+    assert.deepEqual(await readdir(tempDir), []);
+  }
+});
+
+test('open 超时无响应时只清理隔离副本路径唯一匹配的 CLI 会话', async t => {
+  const tempDir = await temp(t);
+  const projectPath = path.join(tempDir, 'copy.eprj3');
+  const closed = [];
+  const client = createEdaCliClient({
+    executable: 'fake', tempDir, isolatedProjectRoot: tempDir,
+    execRunner: async (_, argv) => {
+      if (argv[0] === 'open') throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      if (argv[1] === 'list') return resultFor({ sessions: [
+        { sessionId: 'user', origin: 'user', projectPath },
+        { sessionId: 'other', origin: 'cli', projectPath: path.join(revA, 'RevA.eprj3') },
+        { sessionId: 'own', origin: 'cli', projectPath },
+      ] });
+      closed.push(flag(argv, '--session'));
+      return resultFor({ status: 'closed' });
+    },
+  });
+  await assert.rejects(client.openProject(projectPath, { headless: false }), { code: 'ETIMEDOUT' });
+  await assert.rejects(client.openProject(path.join(revA, 'RevA.eprj3')), { code: 'ETIMEDOUT' });
+  assert.deepEqual(closed, ['own']);
+});
