@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -221,4 +221,37 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
   }
 
   return { detectExecutable, doctor, modeQuery, sessionList, formatValidate, openProject, invoke, closeSession };
+}
+
+// Use the installed validator without starting a desktop session or sharing its profile.
+export async function createIsolatedFormatClient(installedCli, workDir) {
+  let version;
+  const app = path.join(path.dirname(installedCli), 'resources', 'app');
+  const nodeEntry = path.join(app, 'cli-node.js');
+  const env = {
+    ...process.env, TEMP: workDir, TMP: workDir, TMPDIR: workDir,
+    APPDATA: path.join(workDir, 'Roaming'), LOCALAPPDATA: path.join(workDir, 'Local'),
+    CHROME_LOG_FILE: path.join(workDir, 'chrome.log'),
+  };
+  await Promise.all([mkdir(env.APPDATA), mkdir(env.LOCALAPPDATA)]);
+  const prefix = [];
+  if (process.platform === 'win32' && existsSync(nodeEntry)) {
+    // The desktop launcher initializes directories in the user's profile. Use its
+    // shipped native CLI runtime directly for this offline, workspace-only check.
+    const { version: installedVersion, productName } = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
+    version = installedVersion;
+    const command = path.basename(installedCli, '.exe');
+    const name = productName.replaceAll('_', ' ');
+    env.ELECTRON_RUN_AS_NODE = '1';
+    env.LCEDA_RUN_AS_NODE = '1';
+    env.LCEDA_CLI_CTX = JSON.stringify({
+      endpointName: 'eda-bridge-format-test', userDataDir: workDir, version,
+      identity: { name, command, cliName: command, productName: name },
+    });
+    prefix.push(nodeEntry);
+  }
+  const client = createEdaCliClient({ executable: installedCli, tempDir: workDir, execRunner(exe, argv, options) {
+    return defaultRunner(exe, [...prefix, ...argv], { ...options, cwd: workDir, env });
+  } });
+  return { version, formatValidate: client.formatValidate };
 }

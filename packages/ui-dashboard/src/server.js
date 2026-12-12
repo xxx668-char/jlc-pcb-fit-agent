@@ -13,6 +13,7 @@ import {
 import {
   buildViolationMarkers,
   createEdaCliClient,
+  createIsolatedFormatClient,
   createProjectCopy,
   executeGatedRepair,
   highlightOnOpenCanvas,
@@ -22,6 +23,7 @@ import {
   createLlmClient,
   runFitAgent,
 } from '../../fit-agent/src/index.js';
+import { createRoundedRevB } from '../../../benchmarks/pro-datum/rounded.mjs';
 import { runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
 import { extractPcbScene } from './pcb-preview.js';
 
@@ -120,16 +122,12 @@ async function loadPcbSceneFromSource(
   });
 }
 
-function createOfflineFormatClient(realClient) {
+async function scenarioFormatClient(workDir) {
+  const executable = createEdaCliClient().detectExecutable();
+  if (executable) return createIsolatedFormatClient(executable, workDir);
   return {
-    async formatValidate(filePath, opts) {
-      if (realClient) {
-        try {
-          return await realClient.formatValidate(filePath, opts);
-        } catch {
-          // fall through to offline check if CLI unavailable
-        }
-      }
+    offlineFallback: true,
+    async formatValidate() {
       return {
         ok: true,
         valueOk: true,
@@ -341,6 +339,16 @@ async function getScenarioCatalog() {
       expected: 'repaired',
     },
     {
+      id: 'pro-datum-rounded-repair',
+      group: '安全自动修复闭环',
+      title: '圆角板框越界自动内缩',
+      badge: 'REPAIR',
+      badgeTone: 'emerald',
+      summary: '构造带圆角折线的越界板框并内置安全顶层铜线，在隔离副本完成多边形内缩并通过格式与几何门禁。',
+      mode: 'gated-repair',
+      expected: 'repaired',
+    },
+    {
       id: 'pro-datum-hole-repair',
       group: '安全自动修复闭环',
       title: '定位孔偏移 0.50 mm 自动归位',
@@ -470,13 +478,6 @@ async function runScenario(scenarioId) {
   const t0 = Date.now();
   const proDir = path.join(benchmarksDir, 'pro-datum');
   const exiDir = path.join(benchmarksDir, 'exi-ccw');
-  let realEda = null;
-  try {
-    realEda = createEdaCliClient();
-  } catch {
-    realEda = null;
-  }
-  const edaClient = createOfflineFormatClient(realEda);
   const trace = [];
   const step = (phase, tool, summary, status = 'ok', data = null) => {
     trace.push({
@@ -492,13 +493,20 @@ async function runScenario(scenarioId) {
 
   const runWorkDir = await mkdtemp(path.join(os.tmpdir(), 'jlc-fit-ui-'));
   try {
-    if (scenarioId === 'pro-datum-repair') {
+    const edaClient = await scenarioFormatClient(runWorkDir);
+    if (scenarioId === 'pro-datum-repair' || scenarioId === 'pro-datum-rounded-repair') {
       const rules = await readJson(path.join(proDir, 'fixed.json'));
-      step('plan', 'planner', '制定计划：检测 RevA→RevB 固定基准干涉 → 扫描铜箔净距 → 在隔离副本安全内缩板框 → 三重门禁复验。');
-      step('act', 'executeGatedRepair', '克隆 RevB 到隔离副本并运行 patch-outline 安全内缩与 lceda-pro format validate。');
+      const revB = path.join(proDir, 'RevB');
+      const rounded = scenarioId === 'pro-datum-rounded-repair';
+      const candidateProjectDir = rounded ? await createRoundedRevB(revB, path.join(runWorkDir, 'rounded')) : revB;
+      step('plan', 'planner', rounded
+        ? '在 RevB 副本构造 24 mil 圆角板框与顶层 VCC_SAFE 走线，按固定基准逐片内缩。'
+        : '按固定基准检测 RevA → RevB 干涉，扫描铜箔净距并在隔离副本内缩板框。');
+      step('act', 'executeGatedRepair', edaClient.offlineFallback
+        ? '未检测到嘉立创 CLI，格式门禁使用离线演示，运行几何复验。' : '运行嘉立创格式校验与几何复验。');
       const repair = await executeGatedRepair({
         baselinePath: path.join(proDir, 'RevA'),
-        candidateProjectDir: path.join(proDir, 'RevB'),
+        candidateProjectDir,
         stlPath: path.join(proDir, rules.case_stl),
         rules,
         action: { type: 'patch-outline' },
@@ -512,12 +520,12 @@ async function runScenario(scenarioId) {
         `Gate 1 格式校验 ${repair.gates.format?.passed ? '通过 (0 Error)' : '失败'}；Gate 2 几何复验 ${repair.gates.geometry?.status?.toUpperCase()}（余量 ${repair.afterAnalyze?.result?.cavity_checks?.[0]?.candidate?.clearance_mm} mm）。`,
         repair.committed ? 'pass' : 'fail'
       );
-      step('final', 'verifier', '隔离副本修补已提交，源工程 benchmarks/pro-datum/RevB 保持零修改。', 'pass');
-      const { markers, metadata: markerMeta } = buildViolationMarkers({
-        acceptanceResult: repair.beforeAnalyze,
-        conflicts: [],
-      });
-      const beforePcbScene = await loadPcbSceneFromSource(path.join(proDir, 'RevB'), repair.beforeAnalyze);
+      step('final', 'verifier', repair.committed ? '隔离副本已提交，源工程保持零修改，真机 DRC 待验证。'
+        : repair.reason ?? '门禁未通过，副本未提交。', repair.committed ? 'pass' : 'fail');
+      const analysis = repair.committed ? repair.afterAnalyze : repair.beforeAnalyze;
+      const conflicts = repair.conflicts ?? [];
+      const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts });
+      const beforePcbScene = await loadPcbSceneFromSource(candidateProjectDir, repair.beforeAnalyze, { conflicts });
       const afterPcbScene = repair.patch?.patchedText
         ? await loadPcbSceneFromSource(repair.patch.patchedText, repair.afterAnalyze, { isRawText: true })
         : repair.copyPcbPath
@@ -531,16 +539,16 @@ async function runScenario(scenarioId) {
         durationMs: Date.now() - t0,
         beforeAnalysis: repair.beforeAnalyze,
         afterAnalysis: repair.afterAnalyze,
-        analysis: repair.afterAnalyze,
+        analysis,
         beforePcbScene,
         afterPcbScene,
         pcbScene: afterPcbScene ?? beforePcbScene,
         repair,
         trace,
-        ecoItems: buildEcoFromResult(repair.afterAnalyze.result, []),
+        ecoItems: buildEcoFromResult(analysis.result, conflicts),
         markers,
         markerMeta,
-        htmlReport: offlineHtml(repair.afterAnalyze.result),
+        htmlReport: offlineHtml(analysis.result),
       };
     }
 
@@ -870,14 +878,14 @@ export function createDashboardServer() {
       const url = new URL(req.url, 'http://127.0.0.1');
 
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        let eda = { available: false, connected: false, version: null, sessions: [] };
+        let eda = { available: false, connected: false, version: null, bridgeVersion: null, sessions: [] };
         try {
           const client = createEdaCliClient();
           const doc = await client.doctor();
           const sessions = await client.sessionList();
           eda = {
             available: true,
-            executable: client.executable,
+            executable: client.detectExecutable(),
             connected: Boolean(doc?.value?.connected),
             bridgeVersion: doc?.value?.bridgeVersion ?? null,
             sessions: Array.isArray(sessions?.value) ? sessions.value : [],
@@ -915,7 +923,7 @@ export function createDashboardServer() {
         const {
           task,
           oldPath,
-          newProjectDir,
+          newProjectDir: requestedProjectDir,
           newPcbMember,
           stlPath,
           rulesPath,
@@ -929,6 +937,10 @@ export function createDashboardServer() {
 
         const runWorkDir = await mkdtemp(path.join(os.tmpdir(), 'jlc-fit-agent-ui-'));
         try {
+          // Scenario copies expire after each request. Rebuild the same rounded board for follow-up chat.
+          const revB = path.join(benchmarksDir, 'pro-datum', 'RevB');
+          const newProjectDir = body.scenarioId === 'pro-datum-rounded-repair' && path.resolve(requestedProjectDir) === revB
+            ? await createRoundedRevB(revB, path.join(runWorkDir, 'rounded')) : requestedProjectDir;
           let effectiveRulesPath = rulesPath;
           if (rulesJson && String(rulesJson).trim()) {
             effectiveRulesPath = path.join(runWorkDir, 'custom-rules.json');
@@ -944,18 +956,7 @@ export function createDashboardServer() {
                   apiKey: apiKey || undefined,
                 });
 
-          let edaClient = null;
-          if (runLiveDrc) {
-            edaClient = createEdaCliClient();
-          } else {
-            let real = null;
-            try {
-              real = createEdaCliClient();
-            } catch {
-              real = null;
-            }
-            edaClient = createOfflineFormatClient(real);
-          }
+          const edaClient = runLiveDrc ? createEdaCliClient() : await scenarioFormatClient(runWorkDir);
 
           const run = await runFitAgent({
             task: task || '请核验新版 PCB 与既有外壳 STL 的装配余量、安装孔与焊盘锁网，并在安全边界内闭环修复或输出人工 ECO。',

@@ -6,5 +6,6 @@ export * from './node-io.js';
 export {
   patchMoveNpthHole,
   patchTrimAxisAlignedOutline,
+  patchTrimOutline,
   scanPcbObstacles,
 } from './patcher.js';

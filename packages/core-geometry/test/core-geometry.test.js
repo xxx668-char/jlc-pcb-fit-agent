@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
-import { loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimAxisAlignedOutline, scanPcbObstacles } from '../src/index.js';
+import { roundedRevBText } from '../../../benchmarks/pro-datum/rounded.mjs';
+import { loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimAxisAlignedOutline, patchTrimOutline, scanPcbObstacles } from '../src/index.js';
 import { analyze } from '../src/acceptance.js';
 import { digest, loadFile, loadFolder } from '../src/inputs.js';
 import { offlineHtml } from '../src/report.js';
@@ -518,4 +519,129 @@ test('多层内腔的凹边决定最小内缩量，即使旧板余量不足以�
   const { result } = await analyze(fixture.baselineBoard, await asBoard(repaired.patchedText), shell, rules);
   assert.equal(result.status, 'pass', JSON.stringify(result));
   assert.equal(result.cavity_checks[1].candidate.clearance_mm, 0.27);
+});
+
+test('圆角折线、ARC/CARC 与 R 圆角矩形均从 fail 修至 pass，只替换活动记录的顶层 path', async () => {
+  const fixture = await outlineFixture();
+  const { baselineBoard, shell, rules } = fixture;
+  assert.equal(patchTrimOutline, patchTrimAxisAlignedOutline);
+  const rounded = roundedRevBText(fixture.epcb2Text);
+  const arc = [-176, -78, 'L', 192, -78, 'ARC', 90, 216, -54, 'L', 216, 54, 'CARC', 90, 192, 78,
+    'L', -176, 78, 'ARC', 90, -200, 54, 'L', -200, -54, 'CARC', 90, -176, -78];
+  for (const [type, outline, arcs] of [
+    ['POLY', null, 0], ['POLY', arc, 4], ['POLY', ['R', -200, -78, 416, 156, 0, 24], 4],
+    ['BOARD', ['R', 216, -78, 156, 416, 90, 24], 4],
+  ]) {
+    const original = outline ? rounded.replace(/"path":\[[^\]]+\]/, '"path":' + JSON.stringify(outline)) : rounded;
+    const epcb2Text = original.replace('{"type":"POLY","id":"e1"', '{"type":"' + type + '","id":"e1"')
+      .replace('"layerId":11,', type === 'BOARD' ? '' : '"layerId":11,')
+      .replace('"path":', '"extra":{"path":[[1,2],"]"]}, "path" :  ')
+      .replace(/\r?\n/g, '\r\n') + frame(type, 'e1', { path: ['history'] }, 2);
+    const before = (await analyze(baselineBoard, await asBoard(epcb2Text), shell, rules)).result;
+    assert.equal(before.status, 'fail', JSON.stringify(before));
+    assert.equal(before.candidate.outline_arc_count, arcs);
+    const patch = patchTrimOutline({ ...fixture, epcb2Text });
+    assert.equal(patch.safe && patch.applied, true, JSON.stringify(patch));
+    assert.equal(patch.outline_kind, 'polygon');
+    assert.ok(patch.trimmed_sides.maxX > 0);
+    const mask = (source) => source.replace(/"path" :  \[[^\]]+\]/, 'PATH');
+    assert.equal(mask(patch.patchedText), mask(epcb2Text));
+    const board = await asBoard(patch.patchedText);
+    const path = board.entries.find(({ id }) => id === 'e1').data.path;
+    assert.deepEqual(path.filter((item) => typeof item === 'string'), ['L']);
+    assert.deepEqual(path.slice(-2), path.slice(0, 2));
+    assert.ok(path.length > 11);
+    const after = (await analyze(baselineBoard, board, shell, rules)).result;
+    assert.equal(after.status, 'pass');
+    assert.ok(after.cavity_checks[0].candidate.clearance_mm >= 0.27);
+    assert.equal(patchTrimOutline({ ...fixture, epcb2Text: patch.patchedText }).applied, false);
+  }
+});
+
+test('圆角内缩拦截 SIG_EDGE，含板框包围盒内、圆角外的过孔', async () => {
+  const fixture = await outlineFixture();
+  const epcb2Text = appendRows(roundedRevBText(fixture.epcb2Text), trace('edge-trace', 'SIG_EDGE', 5.35),
+    frame('VIA', 'corner', { layerId: 12, centerX: toMil(-4.99), centerY: toMil(1.99), viaDiameter: 2 }));
+  const blocked = patchTrimOutline({ ...fixture, epcb2Text });
+  assert.equal(blocked.safe, false);
+  assert.equal(blocked.applied, false);
+  assert.equal(blocked.patchedText, undefined);
+  assert.deepEqual(blocked.conflicts[0], {
+    id: 'edge-trace', type: 'POLY', layerId: 1, netName: 'SIG_EDGE', center_mm: [5.35, 0], distance_mm: 0.120281,
+  });
+  assert.equal(blocked.conflicts[1].id, 'corner');
+  const outside = patchTrimOutline({ ...fixture, epcb2Text, minCopperClearanceMm: 0 });
+  assert.deepEqual(outside.conflicts.map(({ id }) => id), ['edge-trace', 'corner']);
+});
+
+test('圆角板拒绝漂移基准、重复顶层 path、开口及无效交集，绝不返回修补文本', async () => {
+  const fixture = await outlineFixture();
+  const epcb2Text = roundedRevBText(fixture.epcb2Text);
+  function refuse(options, pattern) {
+    const result = patchTrimOutline({ ...fixture, epcb2Text, ...options });
+    assert.equal(result.safe, false);
+    assert.equal(result.applied, false);
+    assert.equal(result.patchedText, undefined);
+    assert.match(result.reason, pattern);
+  }
+  for (const pcb_origin of ['outline_center', 'min_x_max_y']) {
+    refuse({ rules: { ...fixture.rules, placement: { ...fixture.rules.placement, pcb_origin } } }, /固定基准/);
+  }
+  refuse({ epcb2Text: epcb2Text.replace('"path":', '"path":[],"path":') }, /重复/);
+  refuse({ epcb2Text: epcb2Text.replace('"path":[', '"path":[0,0,"L",') }, /开口/);
+  refuse({ extraMarginMm: 20 }, /退化/);
+  const outer = [[-6, -3], [6, -3], [6, 3], [-6, 3]];
+  const cavity = [[-5.4, -2.5], [5.4, -2.5], [5.4, 2.5], [-5.4, 2.5]];
+  for (const h of [0.4, 2.1]) {
+    const island = [[2, -h], [3, -h], [3, h], [2, h]];
+    const shellBytes = Buffer.from('solid shell\n' + shellWalls(0, [outer, cavity])
+      + shellWalls(0.5, [outer, cavity, island]) + 'endsolid shell\n');
+    const rules = { ...fixture.rules, cavity: { ...fixture.rules.cavity, slice_z_mm: [0, 0.5] } };
+    refuse({ rules, shellBytes }, /Z=0.5.*分裂.*孔洞/);
+  }
+});
+
+test('凹多边形按偏移基准反变换并逐片裁剪，保留凹口', async () => {
+  const fixture = await outlineFixture();
+  const path = [[-5, -2], [5.5, -2], [5.5, 2], [-1, 2], [-1, 1], [-2, 1], [-2, 2], [-5, 2], [-5, -2]]
+    .flatMap(([x, y]) => [toMil(x + 12), toMil(7 - y)]);
+  path.splice(2, 0, 'L');
+  const epcb2Text = fixture.epcb2Text.replace(/"path":\[[^\]]+\]/, '"path":' + JSON.stringify(path))
+    .replace('"centerX":0,"centerY":0', '"centerX":' + toMil(12) + ',"centerY":' + toMil(7));
+  const rules = { ...fixture.rules, placement: { ...fixture.rules.placement, pcb_origin: 'datum_points',
+    baseline_datum_mm: [0, 0], candidate_datum_mm: [12, 7], flip_y: true },
+    cavity: { ...fixture.rules.cavity, slice_z_mm: [0, 0.5] } };
+  const result = patchTrimOutline({ ...fixture, rules, epcb2Text });
+  assert.equal(result.applied, true, JSON.stringify(result));
+  assert.equal(result.outline_kind, 'polygon');
+  const after = await analyze(fixture.baselineBoard, await asBoard(result.patchedText), fixture.shell, rules);
+  assert.equal(after.result.status, 'pass');
+  assert.ok(after.result.cavity_checks.every((check) => check.candidate.clearance_mm >= 0.27));
+  assert.ok(after.plot.candidate.some(([x, y]) => Math.abs(x + 1) < 1e-6 && Math.abs(y - 1) < 1e-6));
+});
+
+test('raw_origin 旋转后第二片岛屿切出凹口，即使包围盒不变也要保护旋转焊盘角部', async () => {
+  const fixture = await outlineFixture();
+  const epcb2Text = roundedRevBText(fixture.epcb2Text);
+  const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => [10 - y, 4 + x]);
+  const walls = [rect(-7, -3, 7, 3), rect(-6.1, -2.5, 6.1, 2.5)];
+  const island = rect(5.3, -0.4, 5.8, 0.4);
+  const shellBytes = Buffer.from('solid shell\n' + shellWalls(0, walls)
+    + shellWalls(0.5, [...walls, island]) + 'endsolid shell\n');
+  const rules = { ...fixture.rules, placement: { pcb_origin: 'raw_origin', rotation_deg: 90, case_origin_mm: [10, 4] },
+    cavity: { ...fixture.rules.cavity, probe_mm: [10, 4], slice_z_mm: [0, 0.5] } };
+  const options = { ...fixture, epcb2Text, rules, shellBytes };
+  const patch = patchTrimOutline(options);
+  assert.equal(patch.applied, true, JSON.stringify(patch));
+  assert.deepEqual(patch.before_bounds_mm, patch.after_bounds_mm);
+  const after = await analyze(fixture.baselineBoard, await asBoard(patch.patchedText), new File([shellBytes], 'island.stl'), rules);
+  assert.equal(after.result.status, 'pass');
+  assert.ok(after.result.cavity_checks[1].candidate.clearance_mm >= 0.27);
+
+  const pad = frame('PAD', 'corner-pad', { layerId: 2, netName: 'GND', centerX: toMil(4.4), centerY: 0,
+    padAngle: 45, defaultPad: { padType: 'RECT', width: toMil(0.6), height: toMil(0.6) } });
+  const blocked = patchTrimOutline({ ...options, epcb2Text: appendRows(epcb2Text, pad) });
+  assert.equal(blocked.safe, false);
+  assert.equal(blocked.conflicts[0].id, 'corner-pad');
+  assert.ok(Math.abs(blocked.conflicts[0].distance_mm - 0.20545) < 0.0001);
 });

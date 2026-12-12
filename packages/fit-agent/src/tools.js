@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { analyze, distance, placePair, readBoard, scanPcbObstacles } from '../../core-geometry/src/index.js';
+import { analyze, distance, fromCaseMm, placePair, readBoard, scanPcbObstacles } from '../../core-geometry/src/index.js';
 import { countDrcViolations, createEdaCliClient, executeGatedRepair } from '../../eda-bridge/src/index.js';
 import { buildEco } from './eco.js';
 import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle } from './evidence.js';
@@ -54,14 +54,6 @@ function checkArgs(name, args) {
   if (name === 'gated_repair_hole' && (typeof args.holeId !== 'string' || !args.holeId.trim())) {
     throw new Error('Select a holeId from the deterministic analysis');
   }
-}
-
-function fromCaseMm([x, y], pose, origin) {
-  const [tx, ty] = pose.case_origin_mm;
-  const angle = pose.rotation_deg * Math.PI / 180;
-  const cos = Math.cos(angle), sin = Math.sin(angle);
-  const dx = x - tx, dy = y - ty;
-  return [origin[0] + dx * cos + dy * sin, origin[1] + (pose.flip_y ? -1 : 1) * (-dx * sin + dy * cos)];
 }
 
 function holeRepairTargets({ result }, { baseline, candidate }) {

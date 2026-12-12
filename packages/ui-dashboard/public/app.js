@@ -1116,9 +1116,11 @@ function syncContextForScenario(scenarioId) {
     };
   } else if (scenarioId.startsWith('pro-datum-')) {
     const isShift = scenarioId === 'pro-datum-origin-shift';
+    const isRounded = scenarioId === 'pro-datum-rounded-repair';
     const isBoss = scenarioId === 'pro-datum-boss';
     state.activeContext = {
-      label: `pro-datum ${isShift ? 'RevA → RevB-origin-shifted' : isBoss ? 'RevA · housing-with-boss.stl' : 'RevA → RevB · housing.stl'}`,
+      scenarioId: isRounded ? scenarioId : undefined,
+      label: isRounded ? 'pro-datum RevB 圆角副本 · housing.stl' : `pro-datum ${isShift ? 'RevA → RevB-origin-shifted' : isBoss ? 'RevA · housing-with-boss.stl' : 'RevA → RevB · housing.stl'}`,
       oldPath: `${root}\\benchmarks\\pro-datum\\RevA`,
       newProjectDir: `${root}\\benchmarks\\pro-datum\\${isShift ? 'RevB-origin-shifted' : isBoss ? 'RevA' : 'RevB'}`,
       stlPath: `${root}\\benchmarks\\pro-datum\\${isBoss ? 'housing-with-boss.stl' : 'housing.stl'}`,
@@ -1127,6 +1129,7 @@ function syncContextForScenario(scenarioId) {
       rulesJson: '',
     };
   } else {
+    state.activeContext.scenarioId = undefined;
     state.activeContext.label = scenarioId;
   }
   $('ctxSummary').textContent = state.activeContext.label;
@@ -1240,6 +1243,7 @@ $('agentForm').addEventListener('submit', async (evt) => {
         model: $('agentModel').value.trim() || undefined,
         apiKey: $('agentApiKey').value.trim() || undefined,
         baseUrl: $('agentBaseUrl').value.trim() || undefined,
+        scenarioId: state.activeContext.scenarioId,
         oldPath: state.activeContext.oldPath,
         newProjectDir: state.activeContext.newProjectDir,
         newPcbMember: state.activeContext.newPcbMember || undefined,
@@ -1518,6 +1522,7 @@ async function init() {
       { id: 'card-demo-net-drift', label: '双层板·BT1.2换网' },
       { id: 'pro-datum-copper-block', label: 'SIG_EDGE·涉铜拦' },
       { id: 'pro-datum-repair', label: 'RevB·自动内缩' },
+      { id: 'pro-datum-rounded-repair', label: '圆角板·自动内缩' },
       { id: 'pro-datum-drc-rollback', label: 'DRC·原子回滚' },
     ];
     const bar = $('quickShowcaseBar');

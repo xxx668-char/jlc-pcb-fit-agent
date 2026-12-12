@@ -51,6 +51,7 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     const sc = await (await fetch(`${base}/api/scenarios`)).json();
     assert.equal(sc.ok, true);
     assert.ok(sc.scenarios.length >= 6);
+    assert.equal(sc.scenarios.find((s) => s.id === 'pro-datum-rounded-repair')?.expected, 'repaired');
     const simScenario = sc.scenarios.find((s) => s.id === 'pro-datum-drc-rollback');
     assert.equal(simScenario?.simulated, true);
     assert.ok(simScenario?.simulationNote?.length > 10);
@@ -71,6 +72,43 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.ok(Array.isArray(res.markers) && res.markers.length > 0);
     assert.ok(res.afterAnalysis.result.cavity_checks[0].candidate.clearance_mm >= 0.1);
     assert.match(res.htmlReport, /PCB 改版装配验收报告/);
+  });
+
+  await t.test('圆角板自动内缩保留顶层走线并返回前后场景', async () => {
+    const res = await (await fetch(base + '/api/run-scenario', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenarioId: 'pro-datum-rounded-repair' }),
+    })).json();
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.finalStatus, 'repaired');
+    assert.equal(res.repair.committed, true);
+    assert.equal(res.repair.patch.outline_kind, 'polygon');
+    assert.equal(res.repair.gates.drc.skipped, true);
+    assert.equal(res.beforeAnalysis.result.status, 'fail');
+    assert.equal(res.afterAnalysis.result.status, 'pass');
+    for (const scene of [res.beforePcbScene, res.afterPcbScene]) {
+      assert.ok(scene.outlines[0].points.length > 5);
+      assert.ok(scene.tracks.some((tr) => tr.netName === 'VCC_SAFE' && tr.layerId === 1));
+    }
+    assert.notDeepEqual(res.beforePcbScene.outlines, res.afterPcbScene.outlines);
+    assert.deepEqual(res.pcbScene, res.afterPcbScene);
+    assert.ok(res.markers.length && res.markerMeta.length && res.trace.length && res.htmlReport);
+  });
+
+  await t.test('圆角场景继续对话时重建同一圆角板，跳过 DRC 时不宣告放行', async () => {
+    const pro = path.join(repoRoot, 'benchmarks', 'pro-datum');
+    const data = await (await fetch(base + '/api/run-agent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scenarioId: 'pro-datum-rounded-repair', provider: 'mock', runLiveDrc: false,
+        oldPath: path.join(pro, 'RevA'), newProjectDir: path.join(pro, 'RevB'),
+        stlPath: path.join(pro, 'housing.stl'), rulesPath: path.join(pro, 'fixed.json'),
+      }),
+    })).json();
+    assert.equal(data.finalStatus, 'unknown', data.error);
+    assert.equal(data.repair.patch.outline_kind, 'polygon');
+    assert.equal(data.afterAnalysis.result.status, 'pass');
+    assert.ok(data.afterPcbScene.tracks.some((tr) => tr.netName === 'VCC_SAFE'));
   });
 
   await t.test('SIG_EDGE 涉铜冲突场景触发高风险拦截并输出多铜层 pcbScene 与 ECO', async () => {

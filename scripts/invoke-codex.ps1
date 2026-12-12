@@ -22,10 +22,11 @@ if (-not (Test-Path $logFile)) {
 }
 
 $ts = Get-Date -Format 'HH:mm:ss'
+$modelDisplay = if ($Model) { $Model } else { '默认' }
 $header = @(
   ""
   "================ [$ts] 派发任务给 Codex CLI ================"
-  "任务: $Title | 模式: $Sandbox | 推理强度: $Effort | CLI: $codexExe"
+  "任务: $Title | 模型: $modelDisplay | 模式: $Sandbox | 推理强度: $Effort | CLI: $codexExe"
   "----------------------------------------------------------------"
 )
 Add-Content -Path $logFile -Value $header -Encoding utf8

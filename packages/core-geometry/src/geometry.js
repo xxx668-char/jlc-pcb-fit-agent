@@ -128,6 +128,14 @@ function place(board, placement, origin) {
   return { points, shape: polygon(points), origin, holes: board.holes.map((hole) => ({ ...hole, xy: transform(hole.xy) })) };
 }
 
+export function fromCaseMm([x, y], pose, origin) {
+  const [tx, ty] = pose.case_origin_mm;
+  const angle = pose.rotation_deg * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const dx = x - tx, dy = y - ty;
+  return [origin[0] + dx * cos + dy * sin, origin[1] + (pose.flip_y ? -1 : 1) * (-dx * sin + dy * cos)];
+}
+
 export function placePair(baseline, candidate, placement) {
   const boards = [baseline, candidate];
   switch (placement.pcb_origin) {

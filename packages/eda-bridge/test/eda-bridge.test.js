@@ -7,10 +7,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { createRoundedRevB } from '../../../benchmarks/pro-datum/rounded.mjs';
 import { analyze, loadBoardFromPath, loadStlFromPath } from '../../core-geometry/src/index.js';
 import {
   buildViolationMarkers, clearCanvasMarkers, compareDrcSnapshots, compareFormatValidation,
-  countDrcViolations, createEdaCliClient, createProjectCopy, executeGatedRepair,
+  countDrcViolations, createEdaCliClient, createIsolatedFormatClient, createProjectCopy, executeGatedRepair,
   highlightOnOpenCanvas, runProjectPcbDrc,
 } from '../src/index.js';
 
@@ -664,34 +665,8 @@ test('真机 lceda-pro RevB 内缩端到端通过 0 Error 格式门禁', {
 }, async (t) => {
   const workDir = await temp(t);
   const original = await snapshot(revB);
-  const app = path.join(path.dirname(installedCli), 'resources', 'app');
-  const nodeEntry = path.join(app, 'cli-node.js');
-  const env = {
-    ...process.env, TEMP: workDir, TMP: workDir, TMPDIR: workDir,
-    APPDATA: path.join(workDir, 'Roaming'), LOCALAPPDATA: path.join(workDir, 'Local'),
-    CHROME_LOG_FILE: path.join(workDir, 'chrome.log'),
-  };
-  await Promise.all([mkdir(env.APPDATA), mkdir(env.LOCALAPPDATA)]);
-  const prefix = [];
-  if (process.platform === 'win32' && existsSync(nodeEntry)) {
-    // The desktop launcher initializes directories in the user's profile. Use its
-    // shipped native CLI runtime directly for this offline, workspace-only check.
-    const { version, productName } = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
-    const command = path.basename(installedCli, '.exe');
-    const name = productName.replaceAll('_', ' ');
-    env.ELECTRON_RUN_AS_NODE = '1';
-    env.LCEDA_RUN_AS_NODE = '1';
-    env.LCEDA_CLI_CTX = JSON.stringify({
-      endpointName: 'eda-bridge-format-test', userDataDir: workDir, version,
-      identity: { name, command, cliName: command, productName: name },
-    });
-    prefix.push(nodeEntry);
-    t.diagnostic(`${command} ${version}`);
-  }
-  const client = createEdaCliClient({ executable: installedCli, tempDir: workDir, execRunner(exe, argv, options) {
-    assert.deepEqual(argv.slice(0, 2), ['format', 'validate']);
-    return exec(exe, [...prefix, ...argv], { ...options, cwd: workDir, env });
-  } });
+  const client = await createIsolatedFormatClient(installedCli, workDir);
+  t.diagnostic(installedCli + ' ' + (client.version ?? ''));
   const result = await repair({ client, workDir }, { runLiveDrc: false });
   assert.equal(result.status, 'repaired', JSON.stringify(result.gates));
   assert.equal(result.committed, true);
@@ -700,5 +675,28 @@ test('真机 lceda-pro RevB 内缩端到端通过 0 Error 格式门禁', {
   assert.equal(result.gates.format.afterSummary.warning, 0);
   assert.deepEqual(result.gates.drc, { skipped: true, passed: true });
   assert.equal(result.afterAnalyze.result.status, 'pass');
+  assert.deepEqual(await snapshot(revB), original);
+});
+
+test('圆角 RevB 仅修改隔离副本 e1，格式与几何门禁提交后两份源工程 SHA-256 不变', async (t) => {
+  const workDir = await temp(t);
+  const original = await snapshot(revB);
+  const candidateProjectDir = await createRoundedRevB(revB, path.join(workDir, 'rounded'));
+  const source = await snapshot(candidateProjectDir);
+  const client = installedCli ? await createIsolatedFormatClient(installedCli, workDir)
+    : { async formatValidate() { return validation([]); } };
+  const result = await repair({ client, workDir }, { candidateProjectDir, runLiveDrc: false });
+  assert.equal(result.status, 'repaired', JSON.stringify(result.gates));
+  assert.equal(result.committed, true);
+  assert.equal(result.beforeAnalyze.result.status, 'fail');
+  assert.equal(result.afterAnalyze.result.status, 'pass');
+  assert.equal(result.patch.outline_kind, 'polygon');
+  assert.deepEqual(result.gates.precheck.patchedRecordIds, ['e1']);
+  assert.equal(result.gates.format.afterSummary.error, 0);
+  assert.equal(result.gates.format.afterSummary.warning, 0);
+  assert.equal(result.gates.geometry.passed, true);
+  assert.equal(sha256(await readFile(result.copyPcbPath)), result.afterSha256);
+  assert.notEqual(result.beforeSha256, result.afterSha256);
+  assert.deepEqual(await snapshot(candidateProjectDir), source);
   assert.deepEqual(await snapshot(revB), original);
 });

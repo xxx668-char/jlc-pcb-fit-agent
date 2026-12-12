@@ -14,7 +14,7 @@
 | **L1 几何与安全预检** | `packages/core-geometry/` | STL 多截面切片、5 种装配基准、圆孔/焊盘锁网、`.epcb2` 铜箔/器件障碍扫描、白名单无损修补 | `packages/core-geometry/test/core-geometry.test.js`（36 项） |
 | **L2 EDA 桥接与门禁** | `packages/eda-bridge/` | `lceda-pro` CLI 封装、隔离副本克隆、三重门禁（Gate 1 格式 / Gate 2 几何锁网 / Gate 3 原生 `PCB_Drc`）、SHA-256 原子回滚、画布高亮标记 | `packages/eda-bridge/test/eda-bridge.test.js`（27 项） |
 | **L3 智能体编排层** | `packages/fit-agent/` | Hello-Agents 范式（Plan-and-Solve / ReAct / Reflection）、`ConstraintLedger`、8 厂商 OpenAI 兼容客户端、结构化 ECO 与证据包 | `packages/fit-agent/test/fit-agent.test.js`（20 项） |
-| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 嘉立创风格暗色多层 PCB 渲染（`pcb-preview.js`）+ 同屏 AI Agent 硬件副驾 + 两点测距 + 真机选中定位 + 多模型评测看板 | `packages/ui-dashboard/test/ui-dashboard.test.js`（10 项） |
+| **L4 Web 可视化工作台** | `packages/ui-dashboard/` | 嘉立创风格暗色多层 PCB 渲染（`pcb-preview.js`）+ 同屏 AI Agent 硬件副驾 + 两点测距 + 真机选中定位 + 圆角板框自动内缩演示 + 多模型评测看板 | `packages/ui-dashboard/test/ui-dashboard.test.js`（12 项） |
 | **L4 EDA 内嵌 AI 副驾** | `extension/` | 嘉立创 EDA 专业版内嵌 AI Agent 副驾（直连 `127.0.0.1:4173` + 画布图元选中缩放 `doSelectPrimitives` + 离线圆孔规则与精测） | `npm run ext:build` → `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext` |
 | **L4 标准 Skill & 评测** | `skills/jlc-pcb-fit/`、`benchmarks/` | 渐进式披露 `SKILL.md`、`C1`–`C5` 评测套件与公开/本地基准数据 | `benchmarks/eval-suite.mjs` |
 
@@ -72,27 +72,25 @@
 
 ## 4. 后续测试与优化优先级清单（Codex Backlog）
 
-### P0 · 核心算法能力扩展（最高优先级）
-- **支持圆角矩形与一般多边形板框安全内缩**：
-  - 当前 `packages/core-geometry/src/outline-trim.js` + `patcher.js` 对轴对齐矩形板框做了精准内缩，但对带圆角（`ARC`）或异形折线板框（如真实卡套灯板、常见 OSHWHub 圆角板）采取保守 Fail-Closed 拦截。
-  - **目标**：利用 JSTS 向内偏移（inward buffer）结合原 `.epcb2` `POLY` / `ARC` 线段重构，在严格满足涉铜/器件障碍预检与最小圆角半径约束的前提下，扩展对圆角矩形与简单多边形板框的安全修补；无法安全重构时继续保持 Fail-Closed 并输出明确原因。
-  - **验收**：补充圆角板框正向修补与涉铜拦截单测，并在真实卡套灯板副本上跑通三重门禁（含真机 `PCB_Drc`）。
+### P0 · 核心算法能力扩展（✅ 已完成并验证）
+- **✅ 支持圆角矩形与一般多边形板框安全内缩（`gpt-6.3-astra / high` 实现，全栈 102/102 PASS）**：
+  - `packages/core-geometry/src/{epcb2,outline-trim,patcher,geometry,inputs,pcb-obstacles}.js` 已在保留轴对齐矩形精确求解器的基础上，扩展支持单记录闭合 `POLY`（含折线圆角、`ARC`/`CARC`、圆角 `R` 矩形及凹多边形）的保守负缓冲逐片裁剪、原地顶层 `path` 替换与严格涉铜/旋转焊盘角部净距拦截，并新增 Web 演示场景 `pro-datum-rounded-repair`（`圆角板·自动内缩`）。
 
 ### P1 · 真机闭环与多模型实测
-- **多厂商真实大模型 `C1`–`C5` 评测归档**：
+- **✅ 已固化真机端到端集成测试脚本（`npm run test:live-eda`）**：
+  - [live-eda-e2e.mjs](file:///D:/Antigravity/jlc-pcb-fit-agent/benchmarks/live-eda-e2e.mjs) 已实测通过 `JLCEDA Pro 4.1.126` 4/4 用例（矩形内缩、圆角多边形内缩、卡套双层板孔归位、`BT1.2` 换网阻断，源工程 SHA-256 100% 零改动），报告归档于 `benchmarks/results/live-eda-e2e-latest.json`（支持 `--live-drc` 启用真机 `PCB_Drc.check`）。
+- **多厂商真实大模型 `C1`–`C5` 评测归档（待用户提供 API Key）**：
   - 使用用户提供的真实 API Key（建议至少 3 家不同厂商，如 DeepSeek / Qwen / OpenAI / Gemini / GLM）运行：
     ```powershell
     node benchmarks/eval-suite.mjs --provider <vendor> --model <model> --out benchmarks/results/eval-<vendor>.json
     ```
   - 跑完后 Web 工作台「多模型评测看板」会自动加载对比数据；同时可排查不同模型在 Tool Calling / 参数格式上的边界容错并强化 `packages/fit-agent/src/llm-client.js`。
-- **固化真机端到端集成测试脚本**：
-  - 将此前临时验证脚本 `tmp/live-eda-e2e-verify.mjs` 整理为正式可复用的 `benchmarks/live-eda-e2e.mjs`（支持 `--project`、`--stl`、`--rules` 参数，自动跳过缺失本地夹具），覆盖：真机 `lceda-pro format validate` + 真机 `eda.pcb_Drc.check` + 副本零污染 + 失败回滚 SHA-256 核验。
 - **调研 `lceda-pro open --headless true` 挂载行为**：
   - 当前 `4.1.126` 在 `headless: true` 下打开 `.eprj3` 时 `getCurrentProjectInfo()` 偶发未挂载工程树，导致 `cli-client.js` 回退到可见窗口。研究是否可通过等待特定事件或 CLI 参数降低可见窗口闪烁。
-- **在嘉立创 EDA 专业版 GUI 实测 `v0.4.0.eext`**：
-  - 导入 `extension/build/dist/jlc-pcb-fit-agent-ext_v0.4.0.eext`，实测：可视化圆孔规则增删改、导入导出规则 JSON、一键读取当前板框与焊盘网络、SVG 缩放定位、`高亮定位到 PCB 画布`（`generateIndicatorMarkers`）与 `运行原生 DRC`。
+- **在嘉立创 EDA 专业版 GUI 实测 `v0.5.0.eext`**：
+  - 导入 `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext`，实测 AI Agent 实时副驾连接 `http://127.0.0.1:4173`、画布 `doSelectPrimitives` 选中缩放、可视化圆孔规则增删改与一键运行原生 DRC。
 
 ### P2 · 工程稳健性与发布前清理
 - **补充多层高密开源板回归夹具**：从 OSHWHub 选取 1–2 个 MIT/Apache 许可的 4 层板工程，验证复杂铺铜/过孔/盲埋孔场景下 `scanPcbObstacles` 的误报与漏报率（确认未知铜图元一律 Fail-Closed）。
-- **依赖安全审计清理**：检查 `npm audit` 中的 `esbuild`（仅 `devDependencies`，不影响运行时与扩展产物）是否有无破坏升级版本，并在 `package.json` 统一版本号至 `0.4.0`。
-- **演示素材准备**：录制 Web 4 页签工作台 + 嘉立创专业版扩展联动演示视频，整理至 `docs/PROPOSAL_SUBMISSION.md`，待用户确认后再创建 GitHub 仓库并推送。
+- **依赖安全审计清理**：检查 `npm audit` 中的 `esbuild`（仅 `devDependencies`，不影响运行时与扩展产物）是否有无破坏升级版本（根 `package.json` 已同步至 `0.5.0`）。
+- **演示素材准备**：录制 Web 同屏多层 PCB + AI 副驾工作台与嘉立创专业版联动演示视频，整理至 `docs/PROPOSAL_SUBMISSION.md`，待用户确认后再创建 GitHub 仓库并推送。

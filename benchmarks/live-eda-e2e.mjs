@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { resolvedPath } from '../packages/fit-agent/src/evidence.js';
+import { createEdaCliClient, createIsolatedFormatClient, createProjectCopy, executeGatedRepair } from '../packages/eda-bridge/src/index.js';
+import { createFitToolRegistry } from '../packages/fit-agent/src/tools.js';
+import { createRoundedRevB } from './pro-datum/rounded.mjs';
+
+const { values } = parseArgs({ options: {
+  'live-drc': { type: 'boolean', default: false },
+  out: { type: 'string', default: path.join(import.meta.dirname, 'results/live-eda-e2e-latest.json') },
+} });
+const runLiveDrc = values['live-drc'];
+const out = path.resolve(values.out);
+const pro = path.join(import.meta.dirname, 'pro-datum');
+const card = path.resolve(process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo');
+const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, cases: [] };
+const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
+
+async function protectSources(target) {
+  const output = await resolvedPath(target);
+  for (const root of [pro, card, 'D:/ptu建模', 'D:/Antigravity/pcb-assembly-acceptance-v0.2.0']) {
+    const relative = path.relative(await resolvedPath(root), output);
+    if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+      throw new Error('拒绝向源目录写入 ' + target);
+    }
+  }
+}
+
+async function snapshot(root, files) {
+  return Object.fromEntries(await Promise.all(files.map(async (file) => [file, await sha256(path.join(root, file))])));
+}
+
+async function cardAction(row, { baselinePath, candidateProjectDir, member, rulesPath, stlPath, workDir, client, candidatePath }, netOnly) {
+  const tools = createFitToolRegistry({
+    oldPath: baselinePath, newProjectDir: candidateProjectDir, newPcbMember: member,
+    rulesPath, stlPath, workDir, edaClient: client, runLiveDrc,
+  });
+  const analysis = await tools.execute('analyze_enclosure_fit');
+  const { status, pad_net_check: nets, hole_checks: holes } = analysis.result;
+  row.padNet = nets;
+  assert.equal(status, 'fail');
+  assert.ok(nets?.checked > 0);
+  if (netOnly) {
+    assert.ok(holes.length && holes.every((check) => check.status === 'pass'));
+    assert.equal(nets.status, 'fail');
+    assert.deepEqual(nets.changes, [{ pin: 'BT1.2', before: 'GND', after: 'CELL_MID' }]);
+    const block = await tools.execute('gated_repair_outline');
+    row.status = block.status;
+    row.reason = block.reason;
+    row.committed = block.committed;
+    row.gates = block.gates;
+    assert.equal(block.status, 'blocked');
+    assert.equal(block.committed, false);
+    assert.equal(block.gates.precheck.passed, false);
+    assert.equal(await sha256(candidatePath), row.candidateSha256);
+    return null;
+  }
+  assert.equal(nets.status, 'pass');
+  const targets = analysis.holeRepairTargets;
+  assert.equal(targets.length, 1, '预期唯一可归位安装孔');
+  const [{ holeId, targetXyMm, offsetMm }] = targets;
+  row.beforeOffsetMm = offsetMm;
+  assert.ok(Math.abs(offsetMm - 0.8) < 0.001, '未复现 0.8 mm 偏移');
+  return { type: 'patch-hole', holeId, targetXyMm };
+}
+
+async function verifyRepair(row, repair, { candidatePath, action, rules, rounded }) {
+  const { status, committed, rolledBack, beforeSha256, afterSha256, restoredSha256, gates, reason } = repair;
+  Object.assign(row, { status, committed, rolledBack, beforeSha256, afterSha256, restoredSha256, gates, reason });
+  row.copySha256 = await sha256(repair.copyPcbPath);
+  assert.equal(await sha256(candidatePath), row.candidateSha256);
+  assert.equal(beforeSha256, row.candidateSha256);
+  if (rolledBack) {
+    assert.equal(restoredSha256, beforeSha256);
+    assert.equal(row.copySha256, beforeSha256);
+  }
+  assert.equal(status, 'repaired', reason ?? JSON.stringify(gates));
+  assert.ok(committed && !rolledBack && gates.precheck.passed);
+  assert.equal(row.copySha256, afterSha256);
+  assert.notEqual(afterSha256, beforeSha256);
+  assert.equal(repair.beforeAnalyze.result.status, 'fail');
+  assert.equal(gates.format.passed, true);
+  assert.equal(gates.format.addedErrors.length, 0);
+  assert.equal(gates.format.addedWarnings.length, 0);
+  assert.equal(gates.geometry.passed, true);
+  assert.equal(gates.geometry.status, 'pass');
+  assert.equal(gates.drc.passed, true);
+  assert.equal(Boolean(gates.drc.skipped), !runLiveDrc);
+  if (runLiveDrc) assert.equal(gates.drc.addedCount, 0);
+  const after = repair.afterAnalyze.result;
+  if (action.type === 'patch-hole') {
+    row.afterOffsetMm = after.hole_checks.flatMap((check) => check.measurements ?? [])
+      .find((hole) => hole.nearest_candidate_id === action.holeId)?.offset_mm;
+    assert.ok(Number.isFinite(row.afterOffsetMm) && row.afterOffsetMm <= 1e-5);
+    assert.equal(after.pad_net_check.status, 'pass');
+    assert.equal(after.pad_net_check.checked, row.padNet.checked);
+  } else {
+    assert.equal(gates.format.afterSummary.error, 0);
+    if (rounded) assert.equal(repair.patch.outline_kind, 'polygon');
+    assert.deepEqual(gates.precheck.patchedRecordIds, ['e1']);
+    row.clearanceMm = after.cavity_checks.map((check) => check.candidate.clearance_mm);
+    assert.ok(row.clearanceMm.length && row.clearanceMm.every((mm) => mm >= rules.cavity.min_clearance_mm + 0.02 - 1e-9));
+  }
+}
+
+async function exerciseCopy(row, { id, root, oldRev, newRev, member, config, stl, rounded, netOnly }, client, temp) {
+  const workDir = path.join(temp, id);
+  const copy = (rev) => createProjectCopy(path.join(root, rev), path.join(workDir, rev));
+  const baseline = await copy(oldRev);
+  const candidate = await copy(newRev);
+  const stlPath = path.join(workDir, stl);
+  const rulesPath = path.join(workDir, 'rules.json');
+  await copyFile(path.join(root, stl), stlPath);
+  await copyFile(path.join(root, config), rulesPath);
+  const rules = JSON.parse(await readFile(rulesPath, 'utf8'));
+  const candidateProjectDir = rounded
+    ? await createRoundedRevB(candidate.copyDir, path.join(workDir, 'rounded'))
+    : candidate.copyDir;
+  const baselinePath = path.join(baseline.copyDir, member);
+  const candidatePath = path.join(candidateProjectDir, member);
+  row.candidateSha256 = await sha256(candidatePath);
+  const inputs = { baselinePath, candidateProjectDir, candidatePath, member, rulesPath, stlPath, workDir, client };
+  const action = root === card ? await cardAction(row, inputs, netOnly) : { type: 'patch-outline' };
+  if (!action) return;
+  row.action = action;
+  const repair = await executeGatedRepair({
+    baselinePath, candidateProjectDir, candidatePcbMember: member, stlPath, rules, action, client, workDir,
+    runLiveDrc, headless: false,
+  });
+  await verifyRepair(row, repair, { candidatePath, action, rules, rounded });
+}
+
+async function runCase(spec, client, temp) {
+  const { id, root, oldRev, newRev, member, config, stl } = spec;
+  const row = { id, passed: false };
+  report.cases.push(row);
+  const start = Date.now();
+  try {
+    const files = [config, stl];
+    for (const rev of [oldRev, newRev]) {
+      const manifests = (await readdir(path.join(root, rev))).filter((file) => /\.eprj3$/i.test(file));
+      assert.equal(manifests.length, 1, rev + ' 缺少唯一工程清单');
+      files.push(rev + '/' + manifests[0], rev + '/' + member);
+    }
+    row.sourceBefore = await snapshot(root, files);
+    try {
+      await exerciseCopy(row, spec, client, temp);
+      row.passed = true;
+    } finally {
+      row.sourceAfter = await snapshot(root, files);
+      row.sourceUnchanged = isDeepStrictEqual(row.sourceBefore, row.sourceAfter);
+      assert.ok(row.sourceUnchanged, '源工程 SHA-256 不一致');
+    }
+  } catch (error) {
+    row.passed = false;
+    row.error = error.message;
+    console.error(id, error.message);
+  } finally {
+    row.durationMs = Date.now() - start;
+  }
+}
+
+async function run(temp) {
+  const cli = createEdaCliClient({ tempDir: temp });
+  const executable = cli.detectExecutable();
+  report.cli = { executable, available: Boolean(executable) };
+  if (!executable) throw new Error('未检测到嘉立创 CLI，请检查 JLCEDA_CLI');
+  const validator = await createIsolatedFormatClient(executable, temp);
+  report.cli.version = validator.version ?? (await cli.doctor()).value?.bridgeVersion ?? 'unknown';
+  console.log('嘉立创 CLI', executable, report.cli.version, runLiveDrc ? '启用真机 PCB_Drc' : '跳过 PCB_Drc');
+  const client = { ...cli, formatValidate: validator.formatValidate };
+  const datum = { root: pro, oldRev: 'RevA', newRev: 'RevB', member: 'pcb/PCB1.epcb2', config: 'fixed.json', stl: 'housing.stl' };
+  await runCase({ ...datum, id: 'pro-datum-repair' }, client, temp);
+  await runCase({ ...datum, id: 'pro-datum-rounded-repair', rounded: true }, client, temp);
+  const demo = { root: card, oldRev: 'RevB', member: 'pcb/PCB2.epcb2', config: 'portable-examples/card.json', stl: 'B-Electronics-spacer.stl' };
+  const present = await stat(card).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  for (const newRev of ['RevC-test-hole-0p8mm', 'RevC-test-net']) {
+    if (!present) report.cases.push({ id: newRev, skipped: true, reason: '未安装本地卡套灯板夹具' });
+    else await runCase({ ...demo, id: newRev, newRev, netOnly: newRev === 'RevC-test-net' }, client, temp);
+  }
+}
+
+await protectSources(out);
+try {
+  await protectSources(os.tmpdir());
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'jlc-live-eda-'));
+  try {
+    await run(temp);
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
+  }
+} catch (error) {
+  report.error = error.message;
+  console.error(report.error);
+}
+report.passedCases = report.cases.filter((row) => row.passed).length;
+report.skippedCases = report.cases.filter((row) => row.skipped).length;
+report.ok = !report.error && report.cases.length === 4 && report.cases.every((row) => row.passed || row.skipped);
+console.table(report.cases.map(({ id, skipped, passed, status, gates, sourceUnchanged, reason }) => ({
+  id, result: skipped ? 'SKIP' : passed ? 'PASS' : 'FAIL', status: status ?? reason ?? '-',
+  format: gates?.format?.passed ?? '-', geometry: gates?.geometry?.status ?? '-',
+  drc: gates?.drc?.skipped ? 'SKIP' : gates?.drc?.passed ?? '-', sourceUnchanged,
+})));
+await mkdir(path.dirname(out), { recursive: true });
+await writeFile(out, JSON.stringify(report, null, 2) + '\n');
+console.log('JSON', out);
+if (!report.ok) process.exitCode = 1;

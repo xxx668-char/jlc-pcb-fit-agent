@@ -1,12 +1,12 @@
 import DistanceOp from 'jsts/org/locationtech/jts/operation/distance/DistanceOp.js';
 import RelateOp from 'jsts/org/locationtech/jts/operation/relate/RelateOp.js';
 import { validateRules } from './acceptance.js';
-import { readPatchDocument, updateRecord } from './epcb2.js';
+import { readPatchDocument, replaceRecordArrayField, updateRecord } from './epcb2.js';
 import { round, rounded } from './geometry.js';
 import { boardOutline, collectObstacles, describe, jstsPoint, mil, nonNegative, xyMm } from './pcb-obstacles.js';
 import {
   numericalTolerance, obstacleOutlineClearance, outlineCoordinateChanges, outlineSamplingError,
-  rectangleShape, selectTrimBounds, sideNames, trimOutline, verifyTrim,
+  polygonClearance, rectangleShape, selectTrimBounds, selectTrimPolygon, sideNames, trimOutline, verifyTrim,
 } from './outline-trim.js';
 
 const unknownReason = '存在无法确认几何的铜层或器件图元，请人工复核 ECO';
@@ -99,24 +99,32 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
   const validated = validateRules(rules);
   const scan = collectObstacles(document);
   if (scan.unknownCopperPrimitives.length) return refusal(unknownReason, scan.unknownCopperPrimitives);
-  const plan = selectTrimBounds(original, baselineBoard, validated, shellBytes, extraMargin, scan.obstacles.flatMap(clearanceParts), minCopper);
-
   const before = original.outline.bounds;
-  for (const record of original.records) {
-    updateRecord(document.lines, record, outlineCoordinateChanges(record, before, plan.selected));
+  let plan;
+  if (original.isPolygon) {
+    plan = selectTrimPolygon(original, baselineBoard, validated, shellBytes, extraMargin);
+    if (plan.path) replaceRecordArrayField(document.lines, original.records[0], 'path', JSON.stringify(plan.path));
+  } else {
+    plan = selectTrimBounds(original, baselineBoard, validated, shellBytes, extraMargin, scan.obstacles.flatMap(clearanceParts), minCopper);
+    for (const record of original.records) {
+      updateRecord(document.lines, record, outlineCoordinateChanges(record, before, plan.selected));
+    }
   }
   const patchedText = document.lines.join('');
   const after = patchedText === epcb2Text ? original : trimOutline(readPatchDocument(patchedText).board.entries);
-  const cavityConflicts = verifyTrim(before, after, plan, validated.placement);
+  const cavityConflicts = verifyTrim(original, after, plan, validated.placement);
   if (cavityConflicts.length) return refusal('候选板框未满足所有内腔切片的余量，请走人工 ECO', cavityConflicts);
 
   const nextBounds = after.outline.bounds;
-  const boundary = rectangleShape(nextBounds).getBoundary();
+  const boundary = (original.isPolygon ? after.outline.shape : rectangleShape(nextBounds)).getBoundary();
   const conflicts = [];
+  const insufficient = (margin) => original.isPolygon ? margin < minCopper : below(margin, minCopper);
   // Every valid PAD drill is enclosed by the corresponding pad obstacle, including slots and plated holes.
   for (const obstacle of scan.obstacles) {
-    const checks = clearanceParts(obstacle).map((part) => obstacleOutlineClearance(part, nextBounds, boundary));
-    if (checks.some(({ margin }) => margin <= numericalTolerance || below(margin, minCopper))) {
+    const checks = clearanceParts(obstacle).map((part) => original.isPolygon
+      ? polygonClearance(part, after.outline.shape, boundary)
+      : obstacleOutlineClearance(part, nextBounds, boundary));
+    if (checks.some(({ margin }) => margin <= numericalTolerance || insufficient(margin))) {
       conflicts.push(obstacleEvidence(obstacle, Math.min(...checks.map(({ distance }) => distance))));
     }
   }
@@ -126,7 +134,8 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
     const trim = Math.abs(before[index] - nextBounds[index]);
     return trim > numericalTolerance ? [[side, round(trim, 8)]] : [];
   }));
-  return { safe: true, applied: patchedText !== epcb2Text, before_bounds_mm: rounded(before),
+  return { safe: true, applied: patchedText !== epcb2Text,
+    ...(original.isPolygon ? { outline_kind: 'polygon' } : {}), before_bounds_mm: rounded(before),
     after_bounds_mm: rounded(nextBounds), trimmed_sides, patchedText };
 }
 
@@ -138,3 +147,5 @@ export function patchTrimAxisAlignedOutline({ epcb2Text, rules, shellBytes, base
     return refusal(errorMessage(error));
   }
 }
+
+export { patchTrimAxisAlignedOutline as patchTrimOutline };

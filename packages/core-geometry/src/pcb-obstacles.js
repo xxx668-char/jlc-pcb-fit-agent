@@ -47,21 +47,31 @@ export function rotateQuarter([x, y], turns) {
 
 export function rectanglePath(path) {
   const [, x, y, width, height, angle = 0, corner = 0, legacyCorner = 0] = path;
-  if (path.length > 8 || corner !== 0 || legacyCorner !== 0 || ![width, height, angle].every(Number.isFinite)
-    || !width || !height) throw new Error('不支持的 R 矩形');
+  if (path.length > 8 || legacyCorner !== 0 || ![width, height, angle, corner].every(Number.isFinite)
+    || !width || !height || corner < 0 || 2 * corner > Math.min(Math.abs(width), Math.abs(height))) {
+    throw new Error('不支持的 R 矩形或圆角半径无效');
+  }
   const origin = xyMm(x, y);
   const radians = (angle % 360) * Math.PI / 180;
   const cosine = Math.cos(radians), sine = Math.sin(radians);
-  return [[0, 0], [width, 0], [width, height], [0, height], [0, 0]].map((point) => {
+  const transform = (point) => {
     const [dx, dy] = angle % 90 === 0 ? rotateQuarter(point, quarterTurn(angle))
       : [point[0] * cosine - point[1] * sine, point[0] * sine + point[1] * cosine];
     return [origin[0] + dx * mil, origin[1] + dy * mil];
-  });
+  };
+  if (!corner) return [[0, 0], [width, 0], [width, height], [0, height], [0, 0]].map(transform);
+  const rx = Math.sign(width) * corner, ry = Math.sign(height) * corner;
+  const corners = [
+    [[width - rx, 0], [width, ry]], [[width, height - ry], [width - rx, height]],
+    [[rx, height], [0, height - ry]], [[0, ry], [rx, 0]],
+  ];
+  const points = corners.flatMap(([a, b]) => arcBySweep(transform(a), transform(b), 90 * Math.sign(width * height)));
+  return [...points, points[0]];
 }
 
-function pcbPath(path) {
+export function pcbPath(path) {
   if (!Array.isArray(path)) throw new Error('缺少专业版路径');
-  if (path[0] === 'R') return { points: rectanglePath(path), arcs: 0 };
+  if (path[0] === 'R') return { points: rectanglePath(path), arcs: path[6] ? 4 : 0 };
   if (path[0] === 'CIRCLE' && path.length === 4 && Number.isFinite(path[3])) {
     return { points: circlePoints(xyMm(path[1], path[2]), path[3] * mil), arcs: 1 };
   }
@@ -77,6 +87,7 @@ function pcbPath(path) {
       }
       if (index === start) throw new Error('L 缺少坐标');
     } else if (command === 'ARC' || command === 'CARC') {
+      if (!Number.isFinite(path[index])) throw new Error('圆弧角度无效');
       points.push(...arcBySweep(points.at(-1), xyMm(path[index + 1], path[index + 2]), path[index]).slice(1));
       index += 3;
       arcs++;
@@ -89,7 +100,7 @@ function pcbPath(path) {
 }
 
 export function strokePath({ type, data }) {
-  if (type === 'POLY') return pcbPath(data.path);
+  if (type === 'POLY' || type === 'BOARD') return pcbPath(data.path);
   const from = xyMm(data.startX, data.startY), to = xyMm(data.endX, data.endY);
   if (type === 'LINE') return { points: [from, to], arcs: 0 };
   return { points: arcBySweep(from, to, data.angle), arcs: 1 };
@@ -176,9 +187,9 @@ function componentRadius(entries) {
 
 export function boardOutline(entries, tolerance) {
   const records = outlineRecords(entries);
-  if (records.some(({ type }) => !strokes.has(type))) throw new Error('板框包含未支持的图元');
+  if (records.some(({ type }) => !strokes.has(type) && type !== 'BOARD')) throw new Error('板框包含未支持的图元');
   const paths = records.map(strokePath);
-  if (records.length === 1 && records[0].type === 'POLY' && paths[0].points.length === 4
+  if (records.length === 1 && !paths[0].arcs && paths[0].points.length === 4
       && axisAlignedRectangle(paths[0].points)) paths[0].points.push(paths[0].points[0]);
   const outline = makeOutline(paths.map(({ points }) => points), tolerance);
   const edges = paths.map(({ points }, i) => ({ record: records[i],
@@ -186,8 +197,12 @@ export function boardOutline(entries, tolerance) {
   return { ...outline, shape: polygon(outline.points), edges, arcs: paths.reduce((sum, entry) => sum + entry.arcs, 0) };
 }
 
+export function isBoardPath({ type, data }) {
+  return type === 'BOARD' || (type === 'POLY' && (data.layerId === 11 || data.type === 'BOARD'));
+}
+
 export function outlineRecords(entries) {
-  return entries.filter(({ type, data }) => type === 'BOARD' || (data.layerId === 11 && !layerMetadata.has(type)));
+  return entries.filter((entry) => isBoardPath(entry) || (entry.data.layerId === 11 && !layerMetadata.has(entry.type)));
 }
 
 export function describe({ id, type, data }, center = null) {
@@ -204,6 +219,10 @@ export function collectObstacles({ board, footprints }, excludePadId) {
     const { id, type, data } = record;
     let center, radius, core;
     try {
+      if (isBoardPath(record)) {
+        if (data.layerId != null && data.layerId !== 11) throw new Error('板框与图层标识冲突');
+        continue;
+      }
       if (type === 'PAD' || type === 'VIA') {
         center = xyMm(data.centerX, data.centerY);
         if (type === 'PAD' && data.hole) {

@@ -53,6 +53,29 @@ export function readPatchDocument(source) {
 
 const jsonTokens = /"(?:\\.|[^"\\])*"|[{}\[\],:]|[^"{}\[\],:\s]+/g;
 
+// Only splice the unique top-level array in the active payload.
+export function replaceRecordArrayField(lines, record, fieldName, jsonArrayText) {
+  const { index, start, end, payload } = record;
+  if (lines[index].slice(start, end) !== payload || !Array.isArray(record.data[fieldName])
+    || /[\r\n]/.test(jsonArrayText) || !Array.isArray(JSON.parse(jsonArrayText))) {
+    throw new Error(fieldName + ' 数组替换无效');
+  }
+  const tokens = [...payload.matchAll(jsonTokens)];
+  let depth = 0, from, to;
+  for (const [i, token] of tokens.entries()) {
+    const [value] = token;
+    if (depth === 1 && value.startsWith('"') && tokens[i + 1]?.[0] === ':' && JSON.parse(value) === fieldName) {
+      if (from !== undefined || tokens[i + 2]?.[0] !== '[') throw new Error(fieldName + ' 重复或不是数组');
+      from = tokens[i + 2].index;
+    }
+    if (value === '[' || value === '{') depth++;
+    if (value === ']' || value === '}') depth--;
+    if (value === ']' && depth === 1 && from !== undefined) to ??= token.index + 1;
+  }
+  if (to === undefined) throw new Error(fieldName + ' 数组缺失');
+  lines[index] = lines[index].slice(0, start + from) + jsonArrayText + lines[index].slice(start + to);
+}
+
 // Replace only the requested top-level value tokens. Array edits preserve path opcodes and spacing.
 export function updateRecord(lines, record, changes) {
   const { index, start, end, payload } = record;

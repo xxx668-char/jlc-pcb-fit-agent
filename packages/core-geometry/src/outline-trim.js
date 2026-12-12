@@ -1,6 +1,10 @@
+import BufferOp from 'jsts/org/locationtech/jts/operation/buffer/BufferOp.js';
+import BufferParameters from 'jsts/org/locationtech/jts/operation/buffer/BufferParameters.js';
+import OverlayOp from 'jsts/org/locationtech/jts/operation/overlay/snap/SnapIfNeededOverlayOp.js';
+import IsValidOp from 'jsts/org/locationtech/jts/operation/valid/IsValidOp.js';
 import DistanceOp from 'jsts/org/locationtech/jts/operation/distance/DistanceOp.js';
 import RelateOp from 'jsts/org/locationtech/jts/operation/relate/RelateOp.js';
-import { arcError, axisAlignedRectangle, bounds, cavityAt, placePair, polygon, readMesh, section } from './geometry.js';
+import { arcError, axisAlignedRectangle, bounds, cavityAt, fromCaseMm, placePair, polygon, readMesh, round, section } from './geometry.js';
 import { readBoard } from './inputs.js';
 import { boardOutline, mil, outlineRecords, quarterTurn, rotateQuarter, strokePath } from './pcb-obstacles.js';
 
@@ -14,16 +18,14 @@ export function rectangleShape([x0, y0, x1, y1]) {
 
 export function trimOutline(entries) {
   const records = outlineRecords(entries);
-  const isPoly = records.length === 1 && records[0].type === 'POLY';
+  const isPoly = records.length === 1 && ['POLY', 'BOARD'].includes(records[0].type);
   const isLines = records.length === 4 && records.every(({ type }) => type === 'LINE');
-  if (!isPoly && !isLines) throw new Error(unsupportedOutline);
-  try {
-    const outline = boardOutline(entries, 0);
-    if (!outline.arcs && axisAlignedRectangle(outline.points)) return { records, outline, holes: [] };
-  } catch {
-    throw new Error(unsupportedOutline);
-  }
-  throw new Error(unsupportedOutline);
+  if (!isPoly && !isLines) throw new Error('板框须为单条闭合 POLY 或四条轴对齐矩形 LINE，请走人工 ECO');
+  if (records[0].data.path?.[0] === 'CIRCLE') throw new Error(unsupportedOutline);
+  const outline = boardOutline(entries, 0);
+  const isPolygon = Boolean(outline.arcs) || !axisAlignedRectangle(outline.points);
+  if (isPolygon && !isPoly) throw new Error('非矩形板框须为单条闭合 POLY，请走人工 ECO');
+  return { records, outline, holes: [], isPolygon };
 }
 
 const translate = (bounds, offset) => bounds.map((value, index) => value + offset[index % 2]);
@@ -84,6 +86,16 @@ function obstacleSeed(clipped, before, origin, parts, clearance, placement) {
   return intersect(clipped, seed);
 }
 
+function cavitySlices(shellBytes, cavity, inverse) {
+  const bytes = ArrayBuffer.isView(shellBytes)
+    ? new Uint8Array(shellBytes.buffer, shellBytes.byteOffset, shellBytes.byteLength) : new Uint8Array(shellBytes);
+  const mesh = readMesh(bytes);
+  return cavity.slice_z_mm.map((z) => {
+    const cut = cavityAt(section(mesh, z), cavity.probe_mm);
+    return { z, world: cut.shape, local: polygon(cut.points.map(inverse), cut.islands.map((ring) => ring.map(inverse))) };
+  });
+}
+
 export function selectTrimBounds(original, baselineBoard, rules, shellBytes, extraMargin, obstacleParts, minCopper) {
   const { placement, cavity } = rules;
   const turns = quarterTurn(placement.rotation_deg);
@@ -93,18 +105,12 @@ export function selectTrimBounds(original, baselineBoard, rules, shellBytes, ext
   const relative = (rectangle, origin) => translate(rectangle, origin.map((value) => -value));
   const before = relative(original.outline.bounds, newPlaced.origin);
   const limit = cavity.min_clearance_mm + extraMargin;
-  const bytes = ArrayBuffer.isView(shellBytes)
-    ? new Uint8Array(shellBytes.buffer, shellBytes.byteOffset, shellBytes.byteLength) : new Uint8Array(shellBytes);
-  const mesh = readMesh(bytes);
   const [tx, ty] = placement.case_origin_mm;
   const inverse = ([x, y]) => {
     const [dx, dy] = rotateQuarter([x - tx, y - ty], (4 - turns) % 4);
     return [dx, placement.flip_y ? -dy : dy];
   };
-  const slices = cavity.slice_z_mm.map((z) => {
-    const cut = cavityAt(section(mesh, z), cavity.probe_mm);
-    return { z, world: cut.shape, local: polygon(cut.points.map(inverse), cut.islands.map((ring) => ring.map(inverse))) };
-  });
+  const slices = cavitySlices(shellBytes, cavity, inverse);
   const fits = (rectangle) => {
     if (!positiveArea(rectangle)) return false;
     const shape = rectangleShape(rectangle);
@@ -142,8 +148,58 @@ export function selectTrimBounds(original, baselineBoard, rules, shellBytes, ext
   return { selected, slices, baseline, limit };
 }
 
-export function verifyTrim(before, after, plan, placement) {
-  if (after.outline.bounds.some((value, index) =>
+function closedMilPath(shape) {
+  const path = [];
+  for (const { x, y } of shape.getExteriorRing().getCoordinates()) {
+    const mx = round(x / mil), my = round(y / mil);
+    if (path.at(-2) !== mx || path.at(-1) !== my) path.push(mx, my);
+  }
+  // The exterior ring is closed before rounding. Never infer a missing closing edge.
+  if (path.length < 8 || path[0] !== path.at(-2) || path[1] !== path.at(-1)) {
+    throw new Error('量化后板框退化或未闭合');
+  }
+  path.splice(2, 0, 'L');
+  return path;
+}
+
+export function selectTrimPolygon(original, baselineBoard, rules, shellBytes, extraMargin) {
+  const { placement, cavity } = rules;
+  if (!['baseline_center', 'datum_points', 'raw_origin'].includes(placement.pcb_origin)) {
+    throw new Error(placement.pcb_origin + ' 基准随板框漂移，圆角或多边形内缩请使用固定基准或走人工 ECO');
+  }
+  if (!cavity) throw new Error('板框内缩需要内腔切片规则');
+  const baseline = baselineBoard.outline ? baselineBoard : readBoard(baselineBoard, rules.outline_join_tolerance_mm);
+  const [, placed] = placePair(baseline, original, placement);
+  const slices = cavitySlices(shellBytes, cavity, (xy) => fromCaseMm(xy, placement, placed.origin));
+  const limit = cavity.min_clearance_mm + extraMargin;
+  const plan = { baseline, slices, limit };
+  // Preserve an already compliant board byte-for-byte, including its original arc commands.
+  if (slices.every(({ world }) => preciseFit(placed.shape, world, limit))) return plan;
+
+  const quadrantSegments = 32;
+  const params = new BufferParameters();
+  params.setQuadrantSegments(quadrantSegments);
+  params.setSimplifyFactor(0);
+  const erodeDistance = limit / Math.cos(Math.PI / (4 * quadrantSegments)) + 2e-4;
+  let shape = original.outline.shape;
+  for (const { local, z } of slices) {
+    const inset = BufferOp.bufferOp(local, -erodeDistance, params);
+    shape = OverlayOp.intersection(shape, inset);
+    if (shape.getGeometryType() !== 'Polygon' || shape.getNumGeometries() !== 1
+      || shape.getNumInteriorRing() !== 0 || !(shape.getArea() > 0) || !new IsValidOp(shape).isValid()) {
+      throw new Error('Z=' + z + ' mm 内缩后板框分裂、含孔洞或退化，需单一有效多边形，请走人工 ECO');
+    }
+  }
+  return { ...plan, path: closedMilPath(shape) };
+}
+
+export function verifyTrim(original, after, plan, placement) {
+  const before = original.outline.bounds;
+  if (original.isPolygon) {
+    if (!RelateOp.covers(BufferOp.bufferOp(original.outline.shape, 1e-4), after.outline.shape)) {
+      throw new Error('修补后的多边形板框存在外扩');
+    }
+  } else if (after.outline.bounds.some((value, index) =>
     index < 2 ? value < before[index] - numericalTolerance : value > before[index] + numericalTolerance)) {
     throw new Error('修补后的板框存在外扩');
   }
@@ -180,6 +236,12 @@ export function outlineCoordinateChanges(record, before, after) {
   const coordinateSlots = path.flatMap((value, index) => typeof value === 'number' ? [index] : []);
   return { path: new Map(diff(coordinateSlots.map((index) => path[index]), desired)
     .map(([index, value]) => [coordinateSlots[index], value])) };
+}
+
+export function polygonClearance(part, shape, boundary) {
+  const distance = DistanceOp.distance(boundary, part.core) - part.radius;
+  if (!Number.isFinite(distance)) throw new Error('无法确定图元与多边形板边净距');
+  return { margin: RelateOp.contains(shape, part.core) ? distance : -Infinity, distance: Math.max(0, distance) };
 }
 
 export function obstacleOutlineClearance(obstacle, rectangle, boundary) {

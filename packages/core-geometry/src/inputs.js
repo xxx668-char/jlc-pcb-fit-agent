@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { isBoardPath, pcbPath } from './pcb-obstacles.js';
 import { arcBySweep, axisAlignedRectangle, circlePoints, makeOutline, stdArc } from './geometry.js';
 
 const mil = 0.0254, standardUnit = 10 * mil;
@@ -147,32 +148,18 @@ function standardGeometry(entries) {
 }
 
 function polyPath(data) {
-  if (!Array.isArray(data)) throw new Error('专业版板框 POLY 缺少路径');
-  if (data[0] === 'CIRCLE') return { points: circlePoints(pairs(data.slice(1, 3), mil)[0], Number(data[3]) * mil), arcs: 1 };
-  if (data[0] === 'R' && !Number(data[7] ?? 0)) return { points: rectangle(...pairs(data.slice(1, 5), mil), Number(data[5] ?? 0)), arcs: 0 };
-  if (data[2] === 'L') {
-    const coordinates = data.slice(0, 2);
-    for (let index = 2; index < data.length;) {
-      if (data[index] === 'L') index++;
-      const [x, y] = data.slice(index, index + 2);
-      if (typeof x !== 'number' || typeof y !== 'number') throw new Error('专业版板框 POLY 直线坐标无效');
-      coordinates.push(x, y);
-      index += 2;
-    }
-    const points = pairs(coordinates, mil);
-    // Professional rectilinear POLY can omit the repeated starting corner.
-    if (points.length === 4 && axisAlignedRectangle(points)) points.push(points[0]);
-    return { points, arcs: 0 };
-  }
-  throw new Error('有未支持的专业版板框 POLY 路径，请使用直线、独立圆弧或圆形板框');
+  const { points, arcs } = pcbPath(data);
+  // Professional rectilinear POLY can omit the repeated starting corner.
+  if (!arcs && points.length === 4 && axisAlignedRectangle(points)) points.push(points[0]);
+  return { points, arcs };
 }
 
 function professionalGeometry(entries) {
   const paths = [], holes = [];
   let arcs = 0;
   for (const { type, id, data } of entries) {
-    if (data.layerId === 11) {
-      if (type === 'POLY') {
+    if (data.layerId === 11 || isBoardPath({ type, data })) {
+      if (type === 'POLY' || type === 'BOARD') {
         const segment = polyPath(data.path);
         paths.push(segment.points);
         arcs += segment.arcs;

@@ -1,6 +1,6 @@
 {
   "name": "jlc-pcb-fit-agent",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "AI Agent and deterministic geometry/DRC gate for JLCEDA Pro PCB revision enclosure fit verification and safe closed-loop repair",
@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "node --test packages/*/test/*.test.js",
+    "test:live-eda": "node benchmarks/live-eda-e2e.mjs",
     "fit:cli": "node packages/core-geometry/src/cli.js",
     "eda:cli": "node packages/eda-bridge/src/cli.js",
     "agent:cli": "node packages/fit-agent/src/cli.js",

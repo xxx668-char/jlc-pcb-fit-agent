@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { analyze, loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimAxisAlignedOutline } from '../../core-geometry/src/index.js';
+import { analyze, loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimOutline } from '../../core-geometry/src/index.js';
 import { readPatchDocument } from '../../core-geometry/src/epcb2.js';
 import { compareDrcSnapshots, compareFormatValidation, runProjectPcbDrc } from './drc.js';
 
@@ -179,7 +179,7 @@ export async function executeGatedRepair({
     patch = action.type === 'patch-hole'
       ? patchMoveNpthHole({ epcb2Text, holeId: action.holeId, targetXyMm: action.targetXyMm,
         minCopperClearanceMm, minEdgeClearanceMm })
-      : patchTrimAxisAlignedOutline({ epcb2Text, baselineBoard, shellBytes: await shell.arrayBuffer(),
+      : patchTrimOutline({ epcb2Text, baselineBoard, shellBytes: await shell.arrayBuffer(),
         rules, minCopperClearanceMm, extraMarginMm });
     if (!patch.safe || !patch.applied) {
       const reason = patch.reason ?? 'The requested repair made no changes';
