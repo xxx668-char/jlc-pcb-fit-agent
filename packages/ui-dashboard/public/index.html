@@ -118,6 +118,11 @@
               <button id="toolRuler" class="tool-btn" title="两点测距尺，点击画布两点测量余量 (M)">测距</button>
               <button id="btnClearRuler" class="tool-btn hidden" title="清除当前测距线">清尺</button>
             </div>
+            <select id="brightnessMode" class="tool-select" aria-label="画布亮度模式" title="切换画布亮度与错误凸显模式">
+              <option value="focus" selected>问题凸显</option>
+              <option value="normal">正常亮度</option>
+              <option value="bright">高亮全层</option>
+            </select>
             <div id="compareToggle" class="segmented hidden">
               <button class="seg-btn active" data-stage="after">修补后</button>
               <button class="seg-btn" data-stage="before">修补前</button>
@@ -159,6 +164,15 @@
           <label>板厚 <input id="thickness" type="number" min="0.1" max="10" step="0.1" value="1.6"> mm</label>
           <label>板中面 Z <input id="boardZ" type="number" min="-10000" max="10000" step="0.1" value="0"> mm</label>
           <label>器件估高 <input id="height" type="number" min="0" max="100" step="0.1" value="2"> mm</label>
+          <label>阻焊 <select id="solderMaskColor" aria-label="阻焊颜色">
+            <option value="green" selected>经典绿油</option>
+            <option value="black">哑光黑</option>
+            <option value="blue">嘉立创蓝</option>
+            <option value="red">中国红</option>
+            <option value="white">纯白</option>
+            <option value="purple">优雅紫</option>
+            <option value="yellow">明黄</option>
+          </select></label>
           <button id="fit3d">导入 STEP · 对齐</button><button id="home3d">复位</button>
         </div>
         <div id="editTools" hidden>

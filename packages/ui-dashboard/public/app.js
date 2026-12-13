@@ -135,6 +135,7 @@ document.querySelectorAll('#compareToggle .seg-btn').forEach((btn) => {
     $(id).addEventListener('change', () => renderCad(false));
   }
 );
+$('brightnessMode')?.addEventListener('change', () => renderCad(false));
 $('btnResetLayers').addEventListener('click', () => {
   ['layerTop', 'layerBottom', 'layerInner', 'layerPads', 'layerSilk', 'layerOutline', 'layerCavity', 'layerBaseline', 'layerAlerts'].forEach(
     (id) => {
@@ -223,7 +224,7 @@ function clientToSvg(evt) {
 }
 
 const inner = (id) => id >= 15 && id <= 46;
-const innerColor = (id) => id === 15 ? '#bb86ff' : id === 16 ? '#38cbb1' : '#dda5ee';
+const innerColor = (id) => id === 15 ? '#7d56b8' : id === 16 ? '#238c7e' : '#9c72c4';
 function showInnerLegend(scene) {
   const nets = new Map();
   for (const item of [...scene.regions, ...scene.tracks, ...scene.pads]) {
@@ -452,16 +453,38 @@ function renderCad(resetZoom = false) {
   const fontSize = Math.max(span * 0.022, 0.34);
   state.primIndex.clear();
 
+  // Calibrated JLCEDA calm copper/silk palette & error-contrast visibility
+  const activeCav =
+    (active?.result?.cavity_checks ?? []).find((c) => c.z_mm === state.activeZ) ??
+    active?.result?.cavity_checks?.[0];
+  const hasInterference = activeCav?.candidate?.status === 'fail' || (activeCav?.candidate?.outside_area_mm2 ?? 0) > 0;
+  const hasErrors = $('layerAlerts').checked && Boolean(
+    (scene?.conflicts?.length) ||
+    (plot?.targets?.some((t) => t.status === 'fail')) ||
+    (scene?.pads?.some((p) => p.netChanged || p.isConflict)) ||
+    hasInterference
+  );
+  const bMode = $('brightnessMode')?.value || 'focus';
+  const activeLayer = +$('layer')?.value || 1;
+  const layerAlpha = (layerId, base) => {
+    if (bMode === 'bright') return 0.92;
+    if (bMode === 'focus' && hasErrors) return layerId === activeLayer ? Math.min(0.58, base) : 0.44;
+    return layerId === activeLayer ? Math.max(0.84, base) : 0.48;
+  };
+  const silkAlpha = bMode === 'bright' ? 0.78 : (bMode === 'focus' && hasErrors ? 0.42 : 0.58);
+  const padAlpha = bMode === 'bright' ? 0.94 : (bMode === 'focus' && hasErrors ? 0.68 : 0.88);
+  const conflictHalos = [];
+
   const out = [];
   out.push(`<defs>
     <pattern id="interferenceHatch" width="${sw * 5}" height="${sw * 5}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <line x1="0" y1="0" x2="0" y2="${sw * 5}" stroke="#f43f5e" stroke-width="${sw * 1.4}" stroke-opacity="0.65" />
+      <line x1="0" y1="0" x2="0" y2="${sw * 5}" stroke="#ff385c" stroke-width="${sw * 1.4}" stroke-opacity="0.72" />
     </pattern>
   </defs>`);
 
   // Origin crosshair
   out.push(
-    `<g stroke="rgba(148,163,184,0.22)" stroke-width="${sw * 0.6}" stroke-dasharray="${sw * 3} ${sw * 3}">` +
+    `<g stroke="rgba(148,163,184,0.18)" stroke-width="${sw * 0.55}" stroke-dasharray="${sw * 3} ${sw * 3}">` +
       `<line x1="${state.fitBox.x - span}" y1="0" x2="${state.fitBox.x + span * 2}" y2="0" />` +
       `<line x1="0" y1="${state.fitBox.y - span}" x2="0" y2="${state.fitBox.y + span * 2}" />` +
       `</g>`
@@ -471,11 +494,11 @@ function renderCad(resetZoom = false) {
   if ($('layerCavity').checked && plot?.cavity?.contour) {
     const cav = plot.cavity;
     out.push(
-      `<path d="${pointsToPath(cav.contour)}" fill="rgba(34,211,238,0.06)" stroke="#22d3ee" stroke-width="${sw * 1.3}" />`
+      `<path d="${pointsToPath(cav.contour)}" fill="rgba(30,150,181,0.05)" stroke="#1e96b5" stroke-opacity="${hasInterference ? 0.9 : 0.72}" stroke-width="${sw * 1.15}" />`
     );
     for (const isl of cav.islands ?? []) {
       out.push(
-        `<path d="${pointsToPath(isl)}" fill="rgba(244,63,94,0.24)" stroke="#f43f5e" stroke-width="${sw * 1.15}" />`
+        `<path d="${pointsToPath(isl)}" fill="rgba(255,56,92,0.22)" stroke="#ff385c" stroke-width="${sw * 1.15}" />`
       );
     }
   }
@@ -483,53 +506,70 @@ function renderCad(resetZoom = false) {
   // 2. Baseline Reference Outline
   if ($('layerBaseline').checked && plot?.baseline?.length) {
     out.push(
-      `<path d="${pointsToPath(plot.baseline)}" fill="none" stroke="#94a3b8" stroke-width="${sw * 0.9}" stroke-dasharray="${sw * 3} ${sw * 2.5}" opacity="0.7" />`
+      `<path d="${pointsToPath(plot.baseline)}" fill="none" stroke="#64748b" stroke-width="${sw * 0.85}" stroke-dasharray="${sw * 3} ${sw * 2.5}" opacity="0.6" />`
     );
   }
 
-  // 3. Bottom Layer Copper Regions & Tracks (#3b82f6)
+  // 3. Bottom Layer Copper Regions & Tracks (Calm JLCEDA Blue)
   if ($('layerBottom').checked && scene && studio.visible(2)) {
+    const botCol = activeLayer === 2 ? '#3358d6' : '#2442b8';
+    const botAlpha = layerAlpha(2, 0.78);
     for (const r of scene.regions ?? []) {
       if (r.layerId !== 2) continue;
+      const col = r.isConflict ? '#ff9f1c' : botCol;
       for (const ring of r.rings ?? []) {
         const key='region:'+r.id;
         state.primIndex.set(key,{kind:'region', ...r,points:r.rings[0]});
-        out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(ring)}" fill="rgba(59,130,246,0.24)" stroke="#3b82f6" stroke-width="${sw * 0.5}" />`);
+        out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(ring)}" fill="${col}" fill-opacity="${r.isConflict ? 0.28 : 0.14}" stroke="${col}" stroke-opacity="${r.isConflict ? 1 : botAlpha}" stroke-width="${r.isConflict ? sw * 1.1 : sw * 0.45}" />`);
       }
     }
     for (const tr of scene.tracks ?? []) {
       if (tr.layerId !== 2) continue;
       const key = `track:${tr.id}`;
       state.primIndex.set(key, { kind: 'track', ...tr });
-      const strokeW = Math.max(tr.widthMm || sw, sw * 0.95);
-      const col = tr.isConflict ? '#fbbf24' : '#3b82f6';
-      out.push(
-        `<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />`
-      );
+      const strokeW = Math.max(tr.widthMm || sw, sw * 0.9);
+      const d = pointsToPath(tr.points, false);
+      if (tr.isConflict) {
+        conflictHalos.push(`<path d="${d}" fill="none" stroke="#ff9f1c" stroke-width="${strokeW + sw * 1.8}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.34" pointer-events="none" />`);
+        out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${d}" fill="none" stroke="#ff9f1c" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" opacity="1" />`);
+      } else {
+        out.push(
+          `<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${d}" fill="none" stroke="${botCol}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" opacity="${botAlpha}" />`
+        );
+      }
     }
   }
 
-  // Top and inner layers have independent visibility and colors.
+  // Top and inner layers have independent visibility and calm JLCEDA colors.
   const visible = (id) => studio.visible(id) && (id === 1 ? $('layerTop').checked : inner(id) && $('layerInner').checked);
+  const topCol = activeLayer === 1 ? '#cf2e34' : '#b8252a';
   for (const r of scene?.regions ?? []) {
     if (!visible(r.layerId)) continue;
-    const col = inner(r.layerId) ? innerColor(r.layerId) : '#ff3333';
+    const baseCol = inner(r.layerId) ? innerColor(r.layerId) : topCol;
+    const col = r.isConflict ? '#ff9f1c' : baseCol;
+    const regStrokeAlpha = r.isConflict ? 1 : layerAlpha(r.layerId, 0.78);
     const key = 'region:' + r.id;
     state.primIndex.set(key, { kind: 'region', ...r, points: r.rings[0] });
     for (const ring of r.rings) {
-      out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${r.layerId}" d="${pointsToPath(ring)}" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="${sw * 0.5}" />`);
+      out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${r.layerId}" d="${pointsToPath(ring)}" fill="${col}" fill-opacity="${r.isConflict ? 0.28 : 0.14}" stroke="${col}" stroke-opacity="${regStrokeAlpha}" stroke-width="${r.isConflict ? sw * 1.1 : sw * 0.45}" />`);
     }
   }
   for (const tr of scene?.tracks ?? []) {
     if (!visible(tr.layerId)) continue;
     const key = 'track:' + tr.id;
     state.primIndex.set(key, { kind: 'track', ...tr });
-    const strokeW = Math.max(tr.widthMm || sw, sw * 0.95);
-    const col = tr.isConflict ? '#fbbf24' : inner(tr.layerId) ? innerColor(tr.layerId) : '#ff3333';
-    out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${tr.layerId}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" opacity="0.94" />`);
+    const strokeW = Math.max(tr.widthMm || sw, sw * 0.9);
+    const col = inner(tr.layerId) ? innerColor(tr.layerId) : topCol;
+    const d = pointsToPath(tr.points, false);
+    if (tr.isConflict) {
+      conflictHalos.push(`<path d="${d}" fill="none" stroke="#ff9f1c" stroke-width="${strokeW + sw * 1.8}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.34" pointer-events="none" />`);
+      out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${tr.layerId}" d="${d}" fill="none" stroke="#ff9f1c" stroke-width="${strokeW}" stroke-linecap="round" opacity="1" />`);
+    } else {
+      out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${tr.layerId}" d="${d}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" opacity="${layerAlpha(tr.layerId, 0.84)}" />`);
+    }
   }
 
-  // 5. Pads & Vias (JLCEDA Red/Blue SMD + Gold/Silver Multi-Layer + Solder-Mask Halo + Zoom Net Labels)
+  // 5. Pads & Vias (Calm JLCEDA SMD + Plated Annular Gold + Solder-Mask Halo + Zoom Net Labels)
   const netLabels = [];
   if ($('layerPads').checked && scene) {
     for (const p of scene.pads ?? []) {
@@ -541,37 +581,39 @@ function renderCad(resetZoom = false) {
       const sy = -y;
       const w = Math.max(p.widthMm || 0.4, sw * 2.2);
       const h = Math.max(p.heightMm || 0.4, sw * 2.2);
-      let fill = '#e6c27a';
-      if (p.layerId === 1) fill = '#ff4d4f';
-      else if (p.layerId === 2) fill = '#3b82f6';
-      if (!p.plated && p.holeMm > 0) fill = '#94a3b8';
-      const stroke = p.netChanged || p.isConflict ? '#f43f5e' : 'rgba(255,255,255,0.34)';
-      const strokeW = p.netChanged || p.isConflict ? sw * 1.4 : sw * 0.35;
+      let fill = '#c4a35a';
+      if (p.layerId === 1) fill = '#c2383c';
+      else if (p.layerId === 2) fill = '#3555c9';
+      if (!p.plated && p.holeMm > 0) fill = '#7e8e9e';
+      const isErr = Boolean(p.netChanged || p.isConflict);
+      const stroke = isErr ? '#ff2e63' : 'rgba(255,255,255,0.22)';
+      const strokeW = isErr ? sw * 1.5 : sw * 0.32;
+      const opacity = isErr ? 0.98 : padAlpha;
       const rot = p.angleDeg ? ` transform="rotate(${-p.angleDeg} ${x} ${sy})"` : '';
       const maskExpand = Math.max(sw * 0.75, 0.05);
 
       if (p.shape === 'RECT' || p.shape === 'ROUNDRECT' || p.shape === 'ROUND_RECT') {
         const rx = p.shape === 'RECT' ? 0 : Math.min(w, h) * 0.22;
         out.push(
-          `<rect x="${x - w / 2 - maskExpand}" y="${sy - h / 2 - maskExpand}" width="${w + maskExpand * 2}" height="${h + maskExpand * 2}" rx="${rx + maskExpand * 0.5}" fill="#090c11" fill-opacity="0.72" pointer-events="none"${rot} />` +
-          `<rect class="pickable" data-prim-key="${escapeHtml(key)}" x="${x - w / 2}" y="${sy - h / 2}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" fill-opacity="0.94" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
+          `<rect x="${x - w / 2 - maskExpand}" y="${sy - h / 2 - maskExpand}" width="${w + maskExpand * 2}" height="${h + maskExpand * 2}" rx="${rx + maskExpand * 0.5}" fill="#06080c" fill-opacity="0.78" pointer-events="none"${rot} />` +
+          `<rect class="pickable" data-prim-key="${escapeHtml(key)}" x="${x - w / 2}" y="${sy - h / 2}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
         );
       } else {
         out.push(
-          `<ellipse cx="${x}" cy="${sy}" rx="${w / 2 + maskExpand}" ry="${h / 2 + maskExpand}" fill="#090c11" fill-opacity="0.72" pointer-events="none"${rot} />` +
-          `<ellipse class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" fill-opacity="0.94" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
+          `<ellipse cx="${x}" cy="${sy}" rx="${w / 2 + maskExpand}" ry="${h / 2 + maskExpand}" fill="#06080c" fill-opacity="0.78" pointer-events="none"${rot} />` +
+          `<ellipse class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
         );
       }
       if (p.holeMm > 0) {
         out.push(
-          `<circle cx="${x}" cy="${sy}" r="${Math.max(p.holeMm / 2, sw * 0.8)}" fill="#090c11" stroke="#475569" stroke-width="${sw * 0.35}" pointer-events="none" />`
+          `<circle cx="${x}" cy="${sy}" r="${Math.max(p.holeMm / 2, sw * 0.8)}" fill="#06080c" stroke="#475569" stroke-width="${sw * 0.35}" pointer-events="none" />`
         );
       }
       if (p.netName && netLabels.length < 140 && Math.min(w, h) >= 0.22) {
         const labelSize = Math.min(Math.min(w, h) * 0.42, fontSize * 0.75, 0.42);
         if (labelSize >= 0.1) {
           netLabels.push(
-            `<text x="${x}" y="${sy}" fill="#f8fafc" font-size="${labelSize}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#090c11" stroke-width="${labelSize * 0.28}">${escapeHtml(String(p.netName).slice(0, 10))}</text>`
+            `<text x="${x}" y="${sy}" fill="#e2e8f0" font-size="${labelSize}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#06080c" stroke-width="${labelSize * 0.28}">${escapeHtml(String(p.netName).slice(0, 10))}</text>`
           );
         }
       }
@@ -585,9 +627,9 @@ function renderCad(resetZoom = false) {
       const rOuter = Math.max(v.outerMm / 2, sw * 1.4);
       const maskPad = Math.max(sw * 0.65, 0.04);
       out.push(
-        `<circle cx="${x}" cy="${sy}" r="${rOuter + maskPad}" fill="#090c11" fill-opacity="0.75" pointer-events="none" />` +
-        `<circle class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" r="${rOuter}" fill="#d1d9e6" stroke="#64748b" stroke-width="${sw * 0.35}" />` +
-          `<circle cx="${x}" cy="${sy}" r="${Math.max(v.holeMm / 2, sw * 0.6)}" fill="#090c11" stroke="#334155" stroke-width="${sw * 0.25}" pointer-events="none" />`
+        `<circle cx="${x}" cy="${sy}" r="${rOuter + maskPad}" fill="#06080c" fill-opacity="0.78" pointer-events="none" />` +
+        `<circle class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" r="${rOuter}" fill="#aeb9c7" fill-opacity="${padAlpha}" stroke="#475569" stroke-width="${sw * 0.32}" />` +
+          `<circle cx="${x}" cy="${sy}" r="${Math.max(v.holeMm / 2, sw * 0.6)}" fill="#06080c" stroke="#334155" stroke-width="${sw * 0.25}" pointer-events="none" />`
       );
     }
   }
@@ -609,22 +651,22 @@ function renderCad(resetZoom = false) {
       if (mid && bestLen >= 1.2) {
         const ts = Math.min(Math.max((tr.widthMm || 0.2) * 0.72, 0.14), fontSize * 0.7, 0.36);
         netLabels.push(
-          `<text x="${mid[0]}" y="${mid[1]}" fill="#e2e8f0" font-size="${ts}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#090c11" stroke-width="${ts * 0.32}">${escapeHtml(String(tr.netName).slice(0, 10))}</text>`
+          `<text x="${mid[0]}" y="${mid[1]}" fill="#e2e8f0" font-size="${ts}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#06080c" stroke-width="${ts * 0.32}">${escapeHtml(String(tr.netName).slice(0, 10))}</text>`
         );
         if (netLabels.length >= 180) break;
       }
     }
   }
 
-  // 6. Silkscreen & Component Designators (#facc15) + Zoom Net Labels
+  // 6. Silkscreen & Component Designators (Calm JLCEDA Yellow/Olive) + Zoom Net Labels
   if (netLabels.length) {
     out.push(`<g class="pcb-net-labels" pointer-events="none">${netLabels.join('')}</g>`);
   }
   if ($('layerSilk').checked && scene) {
     for (const s of scene.silkscreen ?? []) {
-      const col = s.layerId === 4 ? '#a3e635' : '#facc15';
+      const col = s.layerId === 4 ? '#78a836' : '#b59a34';
       out.push(
-        `<path d="${pointsToPath(s.points, false)}" fill="none" stroke="${col}" stroke-width="${Math.max(s.widthMm * 0.8, sw * 0.55)}" opacity="0.72" pointer-events="none" />`
+        `<path d="${pointsToPath(s.points, false)}" fill="none" stroke="${col}" stroke-width="${Math.max(s.widthMm * 0.72, sw * 0.45)}" opacity="${silkAlpha}" pointer-events="none" />`
       );
     }
     for (const comp of scene.components ?? []) {
@@ -632,33 +674,30 @@ function renderCad(resetZoom = false) {
       state.primIndex.set(key, { kind: 'component', ...comp });
       const [x, y] = comp.labelXy ?? comp.xy;
       const sy = -y;
-      const col = comp.layerId === 2 ? '#bef264' : '#fde047';
+      const col = comp.layerId === 2 ? '#8fbc48' : '#c9b04a';
       out.push(
-        `<text class="pickable" data-prim-key="${escapeHtml(key)}" x="${x}" y="${sy}" fill="${col}" font-size="${fontSize * 0.95}" font-family="var(--mono)" font-weight="700" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#0a0d12" stroke-width="${sw * 1.1}">${escapeHtml(comp.designator)}</text>`
+        `<text class="pickable" data-prim-key="${escapeHtml(key)}" x="${x}" y="${sy}" fill="${col}" fill-opacity="${Math.min(1, silkAlpha + 0.16)}" font-size="${fontSize * 0.92}" font-family="var(--mono)" font-weight="700" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#06080c" stroke-width="${sw * 1.1}">${escapeHtml(comp.designator)}</text>`
       );
     }
   }
 
-  // 7. Candidate BoardOutline (#ff00ff JLCEDA Magenta) + Interference Hatch
+  // 7. Candidate BoardOutline (Calm JLCEDA Magenta) + High-Contrast Interference Hatch
   if ($('layerOutline').checked && !plot?.candidate?.length) {
-    for (const o of scene?.outlines ?? []) out.push(`<path d="${pointsToPath(o.points, false)}" fill="none" stroke="#ff00ff" stroke-width="${sw * 1.4}" />`);
+    for (const o of scene?.outlines ?? []) out.push(`<path d="${pointsToPath(o.points, false)}" fill="none" stroke="#a8289c" stroke-width="${sw * 1.05}" stroke-opacity="0.88" />`);
   }
   if ($('layerOutline').checked && plot?.candidate?.length) {
-    const activeCav =
-      (active?.result?.cavity_checks ?? []).find((c) => c.z_mm === state.activeZ) ??
-      active?.result?.cavity_checks?.[0];
-    const hasInterference = activeCav?.candidate?.status === 'fail' || (activeCav?.candidate?.outside_area_mm2 ?? 0) > 0;
     if (hasInterference) {
       out.push(
-        `<path d="${pointsToPath(plot.candidate)}" fill="url(#interferenceHatch)" fill-opacity="0.35" stroke="none" pointer-events="none" />`
+        `<path d="${pointsToPath(plot.candidate)}" fill="url(#interferenceHatch)" fill-opacity="0.4" stroke="#ff385c" stroke-opacity="0.7" stroke-width="${sw * 1.8}" pointer-events="none" />`
       );
     }
     out.push(
-      `<path d="${pointsToPath(plot.candidate)}" fill="none" stroke="#ff00ff" stroke-width="${sw * 1.4}" />`
+      `<path d="${pointsToPath(plot.candidate)}" fill="none" stroke="#a8289c" stroke-width="${sw * 1.05}" stroke-opacity="${hasInterference ? 0.92 : 0.85}" />`
     );
   }
+  if (conflictHalos.length) out.push(...conflictHalos);
 
-  // 8. Conflicts, Net Changes & Hole Drift Alerts
+  // 8. Conflicts, Net Changes & Hole Drift Alerts (Full-Contrast Spotlight)
   if ($('layerAlerts').checked) {
     // Drifted holes from acceptance plot.targets
     for (const t of plot?.targets ?? []) {
@@ -666,23 +705,23 @@ function renderCad(resetZoom = false) {
       if (t.target_xy_mm) {
         const [tx, ty] = t.target_xy_mm;
         out.push(
-          `<circle cx="${tx}" cy="${-ty}" r="${sw * 4.2}" fill="none" stroke="#10b981" stroke-width="${sw * 0.9}" stroke-dasharray="${sw * 2} ${sw * 1.5}" />`
+          `<circle cx="${tx}" cy="${-ty}" r="${sw * 4.2}" fill="none" stroke="#10b981" stroke-width="${sw * 1.0}" stroke-dasharray="${sw * 2} ${sw * 1.4}" />`
         );
       }
       if (t.candidate_xy_mm) {
         const [cx, cy] = t.candidate_xy_mm;
-        const col = isFail ? '#f43f5e' : '#f59e0b';
+        const col = isFail ? '#ff385c' : '#ff9f1c';
         out.push(
-          `<circle cx="${cx}" cy="${-cy}" r="${sw * 3.8}" fill="${isFail ? 'rgba(244,63,94,0.22)' : 'none'}" stroke="${col}" stroke-width="${sw * 1.2}" />`
+          `<circle cx="${cx}" cy="${-cy}" r="${sw * 4.0}" fill="${isFail ? 'rgba(255,56,92,0.26)' : 'none'}" stroke="${col}" stroke-width="${sw * 1.35}" />`
         );
         if (isFail && t.target_xy_mm) {
           const [tx, ty] = t.target_xy_mm;
           out.push(
-            `<line x1="${tx}" y1="${-ty}" x2="${cx}" y2="${-cy}" stroke="#f43f5e" stroke-width="${sw * 1.2}" />`
+            `<line x1="${tx}" y1="${-ty}" x2="${cx}" y2="${-cy}" stroke="#ff385c" stroke-width="${sw * 1.5}" />`
           );
           if (t.offset_mm != null) {
             const mx = (tx + cx) / 2;
-            annotate(mx, (ty + cy) / 2, 'Δ ' + (+t.offset_mm.toFixed(4)) + ' mm', '#fda4af');
+            annotate(mx, (ty + cy) / 2, 'Δ ' + (+t.offset_mm.toFixed(4)) + ' mm', '#ff8aa1');
           }
         }
       }
@@ -691,11 +730,11 @@ function renderCad(resetZoom = false) {
     // Copper conflicts
     for (const cf of scene?.conflicts ?? []) {
       if (!cf.xy || (inner(cf.layerId) && !$('layerInner').checked)) continue;
-      annotate(...cf.xy, '⚠ ' + (cf.netName || cf.id) + (cf.distance_mm != null ? '  ' + cf.distance_mm + ' mm' : ''), '#fde68a');
+      annotate(...cf.xy, '⚠ ' + (cf.netName || cf.id) + (cf.distance_mm != null ? '  ' + cf.distance_mm + ' mm' : ''), '#ffd166');
       const [cx, cy] = cf.xy;
       out.push(
         `<g class="pulse-halo" pointer-events="none">` +
-          `<circle cx="${cx}" cy="${-cy}" r="${sw * 6.5}" fill="rgba(245,158,11,0.16)" stroke="#fbbf24" stroke-width="${sw * 1.4}" />` +
+          `<circle cx="${cx}" cy="${-cy}" r="${sw * 6.8}" fill="rgba(255,159,28,0.2)" stroke="#ff9f1c" stroke-width="${sw * 1.55}" />` +
           `</g>`
       );
     }
@@ -703,11 +742,11 @@ function renderCad(resetZoom = false) {
     // Net-changed pads (e.g., BT1.2: GND -> CELL_MID)
     for (const p of scene?.pads ?? []) {
       if (!p.netChanged) continue;
-      annotate(...p.xy, p.pinName + '  ' + p.netChanged.before + ' → ' + p.netChanged.after, '#fda4af');
+      annotate(...p.xy, p.pinName + '  ' + p.netChanged.before + ' → ' + p.netChanged.after, '#ff8aa1');
       const [px, py] = p.xy;
       out.push(
         `<g class="pulse-halo" pointer-events="none">` +
-          `<circle cx="${px}" cy="${-py}" r="${Math.max(p.widthMm, p.heightMm) * 0.9}" fill="rgba(244,63,94,0.18)" stroke="#f43f5e" stroke-width="${sw * 1.5}" />` +
+          `<circle cx="${px}" cy="${-py}" r="${Math.max(p.widthMm, p.heightMm) * 0.95}" fill="rgba(255,46,99,0.24)" stroke="#ff2e63" stroke-width="${sw * 1.6}" />` +
           `</g>`
       );
     }
