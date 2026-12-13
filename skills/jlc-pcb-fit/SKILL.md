@@ -14,6 +14,13 @@ description: Diagnose JLCEDA Pro PCB fit, routing, DRC or STEP failures and impl
 3. 优先看最早失败的步骤、前后 SHA-256、选区、图页 UUID、PCB 成员名、网络、层和坐标单位。原始文件为 mil，编辑建议为 PCB mm，装配坐标要应用基准变换。任何歧义先停在预览。
 4. 对比多轮日志时，先核实样板哈希、位号、网络和远端坐标是否一致。样板变化须区分正反例，不能据此声称原故障已修复。识别新增 DRC 签名。总数相同也可能有新增问题。未运行真机检查的改动必须标作未验证。绝不凭 AI 文本放行。
 
+## 制造和模型排查（V1.2）
+
+- 先用 `diagnose_pcb_issues` 读取当前哈希匹配的板子。可传 `copper`（1oz 或 2oz）和 `smt`（economic 或 standard）。引用检查编号、图元、层、实际值与阈值，缺失证据标为未知。DFM 估算不能批准写入、生成生产放行结论或替代原生检查。
+- `calculate_pcb_engineering` 的 `kind` 支持 trace、via、transmission 和 skin。按[工作流](../../docs/V1_WORKFLOW.md)核对单位和假设。不要用默认温升推断用户实际温度。
+- 规则从基础文件和 [packs](references/packs/) 合并。每个包为 JSON 数组，使用全局唯一大写 ID、category、severity、pattern、title、rootCause、advice、check、source。pattern 只用字面词、单字符点号和竖线分支。只写匿名证据，source 指向仓库源码。重启服务后检查 /api/knowledge，执行 npm test。
+- 模型鉴权失败先查 AUTH_ERROR，限流查 RATE_LIMIT。只在授权联网并已配置相应环境变量时执行 npm run test:llm-compat。仅回环测试用 `node --test --test-name-pattern=loopback benchmarks/live-llm-compat.mjs`。
+
 ## 安全处理
 
 - 外部工程只读。仅向当前仓库 tmp 沙箱及 output/repairs 已验证目录写入受控副本。拒绝路径跳转、指向源工程的链接和哈希变化。禁止强关嘉立创、抢焦点或操作用户其他图页。自动化始终后台且禁可见回退，只关闭本次创建的会话。

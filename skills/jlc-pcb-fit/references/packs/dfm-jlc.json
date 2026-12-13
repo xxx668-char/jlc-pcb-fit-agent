@@ -1,0 +1,145 @@
+[
+  {
+    "id": "DFM_BOARD",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "板框|层数|LAYERS|SIZE_X|SIZE_Y|OUTLINE",
+    "title": "核对板框和层叠",
+    "rootCause": "外形缺失、轮廓断开、尺寸超限或层信息不足。",
+    "advice": "在副本检查外形闭合和实际层叠。",
+    "check": "按板厚、层数与拼板方向核对 X/Y。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_DRILL",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "VIA_DRILL|VIA_OUTER|VIA_RING|PAD_DRILL|PAD_SLOT|过孔外径|钻孔",
+    "title": "钻孔或孔铜尺寸",
+    "rootCause": "孔径、外径或直径差低于所选档位。",
+    "advice": "复核成品孔径与孔壁镀铜，再评估扩大孔盘。",
+    "check": "核对孔表、孔径差和周围异网间距。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_RING",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "PTH_RING|PTH_PROCESS|焊环",
+    "title": "插件焊环偏窄",
+    "rootCause": "孔与铜盘的单边余量不足。",
+    "advice": "在封装库核对孔偏心和焊盘短轴。",
+    "check": "按铜厚、层数和引脚公差核对两轴。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_NPTH",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "NPTH|非金属化",
+    "title": "非金属化孔异常",
+    "rootCause": "孔径过小或被分配了网络。",
+    "advice": "核对孔属性与安装用途，带网孔暂停移动。",
+    "check": "检查钻孔表、孔壁和网络。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_WIDTH",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "TRACK_WIDTH|线宽",
+    "title": "导线偏细",
+    "rootCause": "导线截面低于工艺或项目建议值。",
+    "advice": "按铜厚复核线宽并计算目标电流和温升。",
+    "check": "检查最窄段及加宽后的邻网间距。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_GAP",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "TRACK_GAP|异网线距",
+    "title": "同层异网距离不足",
+    "rootCause": "线段中心线距离扣除两侧半线宽后余量不足。",
+    "advice": "核对冲突线段，比较绕行路径。",
+    "check": "检查交叉点、平行段及原生电气检查。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_EDGE",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "板边|EDGE",
+    "title": "板边铜箔余量",
+    "rootCause": "铣边可能影响临近导线、过孔、焊盘或铜区。",
+    "advice": "减小内缩量或人工调整受影响的铜箔。",
+    "check": "逐层复算到实际板框的距离，保留安全界限。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_PAD",
+    "category": "dfm",
+    "severity": "warning",
+    "pattern": "PAD_GAP|连锡|立碑",
+    "title": "同网焊盘过近",
+    "rootCause": "焊盘开窗相邻可能连锡或受热不均。",
+    "advice": "检查钢网和两端铜箔热平衡。",
+    "check": "核对阻焊桥和开窗间隙。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_SMT",
+    "category": "dfm",
+    "severity": "error",
+    "pattern": "SMT_BOARD|SMT_SIDES|SMT_SIZE|贴片|阻容封装",
+    "title": "贴片档位不匹配",
+    "rootCause": "贴装面数、板尺寸或最小封装超出当前档位支持范围。",
+    "advice": "核实英制封装与顶底面，重新评估档位。",
+    "check": "核对坐标表、装配面和最小封装。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_PITCH",
+    "category": "dfm",
+    "severity": "warning",
+    "pattern": "PITCH|BGA|细间距",
+    "title": "细间距贴片风险",
+    "rootCause": "引脚或焊球节距可能受贴装工艺限制。",
+    "advice": "根据规格书核对中心距和扇出。",
+    "check": "检查开窗、钢网及装配能力。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_SILK",
+    "category": "dfm",
+    "severity": "warning",
+    "pattern": "SILK|丝印",
+    "title": "丝印过细",
+    "rootCause": "丝印笔画低于项目建议。",
+    "advice": "加粗笔画并避让焊盘。",
+    "check": "核对两面实际丝印输出。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_BOM",
+    "category": "dfm",
+    "severity": "warning",
+    "pattern": "BOM|商城编号|料号",
+    "title": "物料信息不完整",
+    "rootCause": "器件缺少可匹配的商城料号。",
+    "advice": "人工比对封装、参数及引脚后补齐料号。",
+    "check": "按位号复核物料表，勿自动替换。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  },
+  {
+    "id": "DFM_DATA",
+    "category": "dfm",
+    "severity": "warning",
+    "pattern": "INCOMPLETE|缺尺寸",
+    "title": "预检数据不全",
+    "rootCause": "部分图元缺少几何或网络信息。",
+    "advice": "核对原生图元并补全设计资料。",
+    "check": "未知图元不能按无冲突处理。",
+    "source": "packages/core-geometry/src/jlc-dfm.js"
+  }
+]

@@ -1,7 +1,8 @@
 import { readPatchDocument } from '../../../core-geometry/src/epcb2.js';
 import { extractPcbScene } from '../../../core-geometry/src/pcb-scene.js';
+import { boardAttributes, supplierCode, reviewDfmScene } from '../../../core-geometry/src/jlc-dfm.js';
 
-export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit } = {}) {
+export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit, profile } = {}) {
   if (
     !Number.isSafeInteger(quantity) ||
     quantity < 1 ||
@@ -11,22 +12,15 @@ export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit } = 
   )
     throw Error('请核对数量和物料表');
   const { board } = readPatchDocument(text);
-  const scene = extractPcbScene(text, { full: true });
+  const scene = extractPcbScene(text, { full: true, manufacturing: true });
+  if (!scene) throw Error('无法读取 PCB 场景');
   const warnings = [],
     items = [],
     counts = new Map();
-  const attrs = new Map();
-  for (const { data: d, type } of board.entries)
-    if (type === 'ATTR') {
-      if (!attrs.has(d.parentId)) attrs.set(d.parentId, new Map());
-      attrs.get(d.parentId).set(d.key, d.value);
-    }
+  const attrs = boardAttributes(board);
   for (const p of scene.components) {
     const a = attrs.get(p.id);
-    const code =
-      ['Supplier Part', 'Supplier Part Number', 'LCSC Part', '立创商城编号']
-        .map((k) => a?.get(k))
-        .find((x) => /^C\d+$/.test(x ?? '')) ?? null;
+    const code = supplierCode(a);
     const footprint = a?.get('Footprint') ?? null;
     const value = a?.get('Value') ?? a?.get('Name') ?? null;
     const ref = p.designator || p.id;
@@ -69,7 +63,7 @@ export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit } = 
       subtotal: unitPrice === null ? null : +(needed * unitPrice).toFixed(6),
     });
   }
-  const min = (values) => (values.length ? values.reduce((a, b) => Math.min(a, b)) : null);
+  const min = (values) => (values.length ? Number(values.reduce((a, b) => Math.min(a, b)).toFixed(4)) : null);
   const width = min(scene.tracks.map((t) => t.widthMm).filter((x) => x > 0));
   const drill = min([...scene.pads, ...scene.vias].map((p) => p.holeMm).filter((x) => x > 0));
   if (!scene.outlines.length) warnings.push('缺少板框');
@@ -78,6 +72,7 @@ export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit } = 
   return {
     items,
     warnings,
+    dfm: reviewDfmScene(board, scene, attrs, profile),
     minimumTrackMm: width,
     minimumHoleMm: drill,
     note: '本地制造预检。报价取自导入清单，替代料须复核电气、封装与引脚，未提交订单。',

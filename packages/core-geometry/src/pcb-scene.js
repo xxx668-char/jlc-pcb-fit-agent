@@ -143,7 +143,7 @@ function centerOfPoints(pts) {
 
 export function extractPcbScene(
   epcb2Text,
-  { placement = {}, candidateOriginMm = [0, 0], conflicts = [], netChanges = [], full = false } = {}
+  { placement = {}, candidateOriginMm = [0, 0], conflicts = [], netChanges = [], full = false, manufacturing = false } = {}
 ) {
   if (!epcb2Text || typeof epcb2Text !== 'string' || !/"docType"\s*:\s*"PCB"/.test(epcb2Text)) {
     return null;
@@ -190,6 +190,17 @@ export function extractPcbScene(
       if (ch?.pin) netChangeMap.set(String(ch.pin), ch);
     }
 
+    // Rendering clamps tiny features for visibility. Manufacturing needs the original dimensions.
+    const dimensions = (d) => {
+      const mm = (n) => Number.isFinite(n) ? n * mil : null;
+      return {
+        widthMm: mm(d.defaultPad?.width), heightMm: mm(d.defaultPad?.height),
+        holeWidthMm: mm(d.hole?.width), holeHeightMm: mm(d.hole?.height),
+        offsetX: mm(d.padOffsetX ?? 0), offsetY: mm(d.padOffsetY ?? 0),
+        holeMm: d.hole ? mm(Math.max(d.hole.width, d.hole.height)) : 0,
+        holeType: d.hole?.holeType,
+      };
+    };
     const tracks = [];
     const regions = [];
     const silkscreen = [];
@@ -206,7 +217,7 @@ export function extractPcbScene(
       if (!data || LAYER_META.has(type)) continue;
 
       if (type === 'BOARD' || data.layerId === 11) {
-        if (STROKE_TYPES.has(type)) {
+        if (STROKE_TYPES.has(type) || (manufacturing && type === 'BOARD')) {
           const ptsMm = parseRecordStrokeMm(rec);
           if (ptsMm.length >= 2) {
             outlines.push({
@@ -229,7 +240,7 @@ export function extractPcbScene(
             type,
             layerId: data.layerId,
             netName: data.netName || '',
-            widthMm: round(Math.max(Number(data.width ?? 6) * mil, 0.08), 4),
+            widthMm: manufacturing ? (Number.isFinite(data.width) ? data.width * mil : null) : round(Math.max(Number(data.width ?? 6) * mil, 0.08), 4),
             points: ptsMm.map(toCase),
             rawCenterMil: [round(rawMidMm[0] / mil, 2), round(rawMidMm[1] / mil, 2)],
             isConflict: Boolean(cf),
@@ -248,6 +259,7 @@ export function extractPcbScene(
             type,
             layerId: data.layerId,
             netName: data.netName || '',
+            ...(manufacturing ? { widthMm: (data.width ?? 0) * mil } : {}),
             rings: ringsMm.map((ring) => ring.map(toCase)),
             isConflict: Boolean(cf),
             conflictDistanceMm: cf?.distance_mm ?? null,
@@ -262,7 +274,7 @@ export function extractPcbScene(
           silkscreen.push({
             id: String(id),
             layerId: data.layerId,
-            widthMm: round(Math.max(Number(data.width ?? 5) * mil, 0.06), 4),
+            widthMm: manufacturing ? (Number.isFinite(data.width) ? data.width * mil : null) : round(Math.max(Number(data.width ?? 5) * mil, 0.06), 4),
             points: ptsMm.map(toCase),
           });
         }
@@ -292,6 +304,7 @@ export function extractPcbScene(
           shape: data.defaultPad?.padType || 'ELLIPSE',
           angleDeg: round(Number(data.padAngle ?? 0) + placementRot, 2),
           plated: Boolean(data.plated),
+          ...(manufacturing ? dimensions(data) : {}),
           isConflict: Boolean(cf),
           conflictDistanceMm: cf?.distance_mm ?? null,
         });
@@ -306,8 +319,8 @@ export function extractPcbScene(
           netName: data.netName || '',
           xy: toCase(rawMm),
           rawMil: [round(data.centerX, 2), round(data.centerY, 2)],
-          outerMm: round(Math.max(Number(data.viaDiameter || data.holeDiameter || 24) * mil, 0.2), 4),
-          holeMm: round(Math.max(Number(data.holeDiameter || 12) * mil, 0.1), 4),
+          outerMm: manufacturing ? (Number.isFinite(data.viaDiameter) ? data.viaDiameter * mil : null) : round(Math.max(Number(data.viaDiameter || data.holeDiameter || 24) * mil, 0.2), 4),
+          holeMm: manufacturing ? (Number.isFinite(data.holeDiameter) ? data.holeDiameter * mil : null) : round(Math.max(Number(data.holeDiameter || 12) * mil, 0.1), 4),
           isConflict: Boolean(cf),
           conflictDistanceMm: cf?.distance_mm ?? null,
         });
@@ -316,7 +329,7 @@ export function extractPcbScene(
 
       if (type === 'COMPONENT' && Number.isFinite(data.x) && Number.isFinite(data.y)) {
         const compId = String(id);
-        const des = designators.get(compId) || data.attrs?.Name || compId.slice(0, 8);
+        const des = designators.get(compId) || (manufacturing && data.attrs?.Designator) || data.attrs?.Name || compId.slice(0, 8);
         const labelRawMil = designatorCoords.get(compId) ?? [data.x, data.y];
         const compCf = conflictMap.get(compId);
         const fpUuid = footprintRefs.get(compId) ?? data.footprintUuid ?? data.footprintId
@@ -378,6 +391,7 @@ export function extractPcbScene(
                   2
                 ),
                 plated: fd.plated !== false,
+                ...(manufacturing ? dimensions(fd) : {}),
                 isConflict: Boolean(cf || netChanged),
                 conflictDistanceMm: cf?.distance_mm ?? null,
               });
@@ -391,7 +405,7 @@ export function extractPcbScene(
                 silkscreen.push({
                   id: `${compId}_${fRec.id}`,
                   layerId: swapLayerForBottom(fd.layerId, xform.isBottom),
-                  widthMm: round(Math.max(Number(fd.width ?? 4) * mil, 0.06), 4),
+                  widthMm: manufacturing ? (Number.isFinite(fd.width) ? fd.width * mil : null) : round(Math.max(Number(fd.width ?? 4) * mil, 0.06), 4),
                   points: localPtsMm.map((pt) => toCase(xform.localMmToBoardMm(pt))),
                 });
               }

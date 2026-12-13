@@ -405,7 +405,7 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
     op('查看物料与制造预警',async()=>{
       const {review}=await post('/api/production',options());
       report.style.whiteSpace='pre-wrap';
-      report.textContent=[review.note,...review.warnings,...review.items.map(i=>[i.refs.join(' '),i.code??'未匹配',i.needed+' 件','库存 '+(i.stock??'未知'),'小计 '+(i.subtotal??'未知')+' '+(i.currency??''),'备选 '+(i.alternates.join(' ')||'无')].join(' · '))].join('\n');
+      report.textContent=[review.note,...(review.dfm ? [review.dfm.summary] : []),...review.warnings,...review.items.map(i=>[i.refs.join(' '),i.code??'未匹配',i.needed+' 件','库存 '+(i.stock??'未知'),'小计 '+(i.subtotal??'未知')+' '+(i.currency??''),'备选 '+(i.alternates.join(' ')||'无')].join(' · '))].join('\n');
     });
     op('复查 DRC 并下载生产包',async()=>{
       report.textContent='正在后台核对副本并生成 Gerber、物料清单和贴片坐标…';

@@ -1,0 +1,79 @@
+[
+  {
+    "id": "RATE_LIMIT",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "RATE_LIMIT|429|限流",
+    "title": "请求受限",
+    "rootCause": "触发服务端频率或配额限制。",
+    "advice": "暂停并核对配额与并发。",
+    "check": "检查重试提示，禁止重放写入。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "MODEL_NOT_FOUND",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "MODEL_NOT_FOUND|unknown model|模型名|model not found",
+    "title": "模型不可用",
+    "rootCause": "模型标识不存在或未向当前账号开放。",
+    "advice": "从该端点列出的模型中选择。",
+    "check": "核对模型标识大小写和权限。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "TOOL_CALL_UNSUPPORTED",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "TOOL_CALL_UNSUPPORTED|不支持工具|tool choice",
+    "title": "服务不支持工具调用",
+    "rootCause": "模型或网关不接受函数工具协议。",
+    "advice": "改选支持工具调用的模型。",
+    "check": "先用只读工具验证完整往返。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "TIMEOUT",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "TIMEOUT|timed out",
+    "title": "模型请求超时",
+    "rootCause": "服务响应或读取正文超过时限。",
+    "advice": "检查网络延迟并缩短输入。",
+    "check": "用短问题验证连接，不重放操作。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "NETWORK_ERROR",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "NETWORK_ERROR|could not reach|502|503|504",
+    "title": "模型网络异常",
+    "rootCause": "上游网关或连接暂时不可用。",
+    "advice": "检查服务地址与网络。",
+    "check": "用只读模型列表复查连通性。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "INVALID_TOOL_ARGUMENTS",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "INVALID_TOOL_ARGUMENTS|invalid json arguments",
+    "title": "工具参数无效",
+    "rootCause": "工具参数不是合法的对象或缺少必填项。",
+    "advice": "重新生成符合工具定义的参数，禁止猜测缺失值。",
+    "check": "核对字段类型、单位和必填项。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "INVALID_RESPONSE",
+    "category": "llm",
+    "severity": "error",
+    "pattern": "INVALID_RESPONSE|HTTP_ERROR|HTTP 400",
+    "title": "服务响应异常",
+    "rootCause": "网关返回非预期格式或请求不兼容。",
+    "advice": "核实接口路径与请求协议。",
+    "check": "仅检查脱敏后的状态和响应结构。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  }
+]

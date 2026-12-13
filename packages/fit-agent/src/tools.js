@@ -10,7 +10,27 @@ import { createEcosystemRegistry } from './ecosystem/index.js';
 import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle } from './evidence.js';
 import { createConstraintLedger } from './ledger.js';
 
+import { checkJlcDfm, calcTraceAmpacity, calcViaAmpacity, calcTransmissionLineLimit, calcSkinDepth } from '../../core-geometry/src/jlc-dfm.js';
+import { diagnoseDetailed } from './diagnostics.js';
+
+const calculators = { trace:calcTraceAmpacity, via:calcViaAmpacity, transmission:calcTransmissionLineLimit, skin:calcSkinDepth };
+const copper = { type:'string', enum:['1oz','2oz'] };
+const positive = { type:'number', exclusiveMinimum:0 };
 const toolDefinitions = {
+  diagnose_pcb_issues: {
+    description:'只读，诊断当前 PCB 制造、贴片、铜距冲突和上次检查失败的根因，返回安全界限与修复建议。',
+    properties:{ copper, smt:{ type:'string', enum:['economic','standard'] } },
+  },
+  calculate_pcb_engineering: {
+    description:'只读工程估算。trace 输入 currentA 或 widthMm，via 输入成品 holeMm，transmission 输入 riseTimeNs，skin 输入 frequencyHz。温升默认 10°C，铜厚 1oz，过孔镀层 20μm。不要猜测输入。',
+    required:['kind'],
+    properties:{
+      kind:{ type:'string', enum:Object.keys(calculators) }, copper,
+      layer:{ type:'string', enum:['external','internal'] }, type:{ type:'string', enum:['microstrip','stripline'] },
+      currentA:positive, widthMm:positive, tempRiseC:positive, holeMm:positive, platingUm:positive,
+      riseTimeNs:positive, er:positive, frequencyHz:positive,
+    },
+  },
   inspect_pcb_board: {
     description: 'Read PCB layers, size, component designators and footprints, nets, NPTH holes and copper counts. No STL required. Coordinates in raw PCB mm.',
   },
@@ -69,7 +89,7 @@ function checkArgs(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Tool arguments must be an object');
   const { properties = {} } = toolDefinitions[name];
   const extra = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
-  if (extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
+  if ((extra.length && ['diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
     throw new Error('Unsupported arguments for ' + name);
   }
   if (name === 'gated_repair_hole' && (typeof args.holeId !== 'string' || !args.holeId.trim())) {
@@ -78,7 +98,7 @@ function checkArgs(name, args) {
   return Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(properties, key)));
 }
 
-const readOnlyTools = new Set(['inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
+const readOnlyTools = new Set(['diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
 const edgeNames = { left: /左|left/i, right: /右|right/i, top: /上边|上侧|顶|上沿|上方|top/i, bottom: /下边|下侧|底|下沿|下方|bottom/i };
 const readOnlyRequest = /只读|只(?:看|查|扫描|检查|分析|定位)|(?:不要|禁止|勿|别|不允许|无需|不)(?:进行)?(?:修改|改板|移动|修补|修复|内缩|写入)|do not (?:edit|modify|change)|read.only/i;
 const hasExplicitTarget = (text) => (/(缩|裁|切|收|trim|inset)/i.test(text) && /\d\s*(mm|毫米)/i.test(text))
@@ -357,7 +377,23 @@ export function createFitToolRegistry(context) {
     return { status: 'exported', evidenceFiles: await writeEvidenceBundle(workDir, paths, run, evidence) };
   }
 
+  async function diagnoseBoard(profile) {
+    const { text, inventory } = await readPcb();
+    const dfm = checkJlcDfm(text, { profile });
+    const failed = dfm.checks.filter(c => ['TRACK_GAP','EDGE','PAD_GAP'].includes(c.id) && c.status !== 'pass');
+    const conflicts = [...(state.repairResult?.conflicts ?? []), ...inventory.unknownCopperPrimitives,
+      ...failed.map(c => ({ ...c, distanceMm:c.valueMm, reason:c.title }))];
+    const diagnosis = diagnoseDetailed({ ...state.repairResult, status:state.repairResult?.status ?? 'diagnosed',
+      dfm, conflicts, safetyLimits:{minCopperClearanceMm,minEdgeClearanceMm} });
+    return { status:'diagnosed', dfm, diagnosis };
+  }
+
   const handlers = {
+    diagnose_pcb_issues: diagnoseBoard,
+    calculate_pcb_engineering: ({kind,...args}) => {
+      if (!Object.hasOwn(calculators,kind)) throw Error('请选择计算类型');
+      return { status:'calculated', kind, result:calculators[kind](args), note:'工程估算，需按实际叠层、散热和工艺复核。' };
+    },
     inspect_pcb_board: inspect,
     focus_pcb_target: focus,
     gated_trim_edge: (args) => repair('patch-outline', args, true),

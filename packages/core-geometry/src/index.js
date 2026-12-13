@@ -1,4 +1,5 @@
 export * from './geometry.js';
+export * from './jlc-dfm.js';
 export * from './inputs.js';
 export * from './acceptance.js';
 export * from './report.js';

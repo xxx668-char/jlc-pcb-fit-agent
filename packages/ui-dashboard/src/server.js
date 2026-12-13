@@ -1,7 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { bindCanvas, shellPositions, gestureRequest, explicitEdit, componentRequest } from './studio.js';
-import {lookup,catalog} from '../../fit-agent/src/diagnostics.js';
+import {lookup,catalog,categories} from '../../fit-agent/src/diagnostics.js';
 import {productionZip} from './production.js';
 import {quoteFromLcsc,reviewBoard} from '../../fit-agent/src/ecosystem/production.js';
 import {stepMesh} from './step.js';
@@ -1018,16 +1018,16 @@ export function createDashboardServer({
         return sendJson(res, 200, data);
       }
 
-      if(req.method==='GET'&&url.pathname==='/api/knowledge')return sendJson(res,200,{ok:true,items:url.searchParams.has('q')?lookup(url.searchParams.get('q')):catalog()});
+      if(req.method==='GET'&&url.pathname==='/api/knowledge')return sendJson(res,200,{ok:true,categories:categories(),items:url.searchParams.has('q')?lookup(url.searchParams.get('q')):catalog()});
       if(req.method==='POST'&&url.pathname==='/api/lcsc/quote'){
         const {signedUrl}=await readRequestBody(req);
         try{return sendJson(res,200,{ok:true,row:await quoteFromLcsc(signedUrl)})}
         catch{return sendJson(res,400,{ok:false,error:'商城查询失败，请检查签名、料号、币种或使用本地清单'})}
       }
       if(req.method==='POST'&&url.pathname==='/api/production'){
-        const {repairId,quantity,heightLimit,catalog,exportFiles}=await readRequestBody(req);
+        const {repairId,quantity,heightLimit,catalog,profile,exportFiles}=await readRequestBody(req);
         const source=await repairs.checkout(repairId);
-        const options={quantity,heightLimit,catalog};
+        const options={quantity,heightLimit,catalog,profile};
         if(!exportFiles){
           const text=await readCandidateEpcb2Text(source.newProjectDir,source.newPcbMember);
           return sendJson(res,200,{ok:true,review:reviewBoard(text,options)});
@@ -1200,7 +1200,7 @@ export function createDashboardServer({
           });
 
           if (run.modelError && !run.repairResult && !run.latestAnalysis) {
-            return sendJson(res, run.modelErrorStatus || 502, { ok: false, error: run.modelError, finalStatus: run.finalStatus });
+            return sendJson(res, run.modelErrorStatus || 502, { ok: false, error: run.modelError, code: run.modelErrorCode, guidance: run.guidance, finalStatus: run.finalStatus });
           }
           const beforeAnalysis = run.repairResult?.beforeAnalyze ?? run.latestAnalysis ?? null;
           const afterAnalysis = run.repairResult?.afterAnalyze ?? null;
@@ -1235,7 +1235,7 @@ export function createDashboardServer({
             variants,sketch:variants[0]?.sketch??run.sketch,planReason:plans?.reason,planAttempts:plans?.tried,
             proposalId:variants[0]?.proposalId??null,
             assistantMessage: special?(plans?.reason||'已用所选焊盘计算候选方案，请确认网络和尺寸。'):run.assistantMessage,
-            modelError: run.modelError,
+            modelError: run.modelError, modelErrorCode: run.modelErrorCode,
             boardInspection: run.boardInspection,
             focusTarget: run.focusTarget,
             sourceUnchanged: run.sourceUnchanged,
@@ -1479,7 +1479,8 @@ export function createDashboardServer({
       if (res.destroyed) return;
       const status = error.code === 'ENOENT' ? 404 : error.status;
       sendJson(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500,
-        { ok: false, error: error instanceof Error ? error.message : String(error) });
+        { ok: false, error: error instanceof Error ? error.message : String(error),
+          ...(error.name === 'LlmClientError' ? {code:error.code,guidance:lookup(error.code).filter(r=>r.category==='llm')} : {}) });
     }
   });
 }

@@ -46,7 +46,7 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
   };
   const messages = [{ role: 'user', content: 'inspect' }];
   const tools = createFitToolRegistry(inputs()).listSchemas();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 12);
   assert.equal(new Set(tools.map((tool) => tool.function.name)).size, tools.length);
   const llm = createLlmClient({
     provider: 'deepseek', model: 'pinned-model', apiKey: 'mock-token', baseUrl: 'https://example.test/compatible/v1/',
@@ -151,7 +151,7 @@ test('relay 401 and 400 preserve upstream details and redact echoed credentials'
     const client = createLlmClient({ provider: 'relay', apiKey: 'fake-token',
       fetchImpl: async () => Response.json({ error: { message: detail + ' fake-token' } }, { status }) });
     for (const fn of [client.testConnection, client.listModels]) {
-      await assert.rejects(fn(), (err) => err.code === 'HTTP_ERROR' && err.status === status &&
+      await assert.rejects(fn(), (err) => err.code === (status === 401 ? 'AUTH_ERROR' : 'MODEL_NOT_FOUND') && err.status === status &&
         err.message.includes(detail) && err.message.includes('HTTP ' + status) && !err.message.includes('fake-token'));
     }
   }
@@ -160,7 +160,7 @@ test('relay 401 and 400 preserve upstream details and redact echoed credentials'
 test('chat rejects HTTP errors, invalid response JSON and illegal function arguments', async () => {
   const chat = (fetchImpl) => createLlmClient({ provider: 'openai', apiKey: 'fake-key', fetchImpl }).chat({ messages: [] });
   await assert.rejects(chat(async () => new Response('upstream error fake-key', { status: 429 })),
-    (error) => error.code === 'HTTP_ERROR' && error.status === 429 && !error.message.includes('fake-key'));
+    (error) => error.code === 'RATE_LIMIT' && error.status === 429 && !error.message.includes('fake-key'));
   await assert.rejects(chat(async () => { throw new Error('socket error'); }), { code: 'NETWORK_ERROR' });
   await assert.rejects(chat(async () => new Response('not JSON')), { code: 'INVALID_RESPONSE' });
   await assert.rejects(chat(async () => Response.json({ choices: [] })), { code: 'INVALID_RESPONSE' });
@@ -411,6 +411,9 @@ test('directed edits require exact user parameters and DRC on both sides of each
   const rollback = await run('右边内缩 0.25 毫米', trim);
   assert.equal(rollback.finalStatus, 'rolled_back_with_eco');
   assert.equal(rollback.repairResult.beforeSha256, sha256(await readFile(rollback.repairResult.copyPcbPath)));
+  const reflection = rollback.ledger.trace.find(entry => entry.phase === 'reflect');
+  assert.deepEqual(reflection.data.drc.addedSignatures, rollback.repairResult.gates.drc.addedSignatures);
+  assert.equal(reflection.data.safetyLimits.minEdgeClearanceMm, 0.3);
   assert.equal(checks, 6);
   const blocked = await run('把孔 e2 移到 (5,0)', call('gated_move_npth_hole', { holeId: 'e2', targetXyMm: [5, 0] }));
   assert.equal(blocked.finalStatus, 'blocked_with_eco');

@@ -1,4 +1,4 @@
-# V1.1 工作流
+# V1.2 工作流
 
 ## 启动与排查
 
@@ -27,6 +27,19 @@
 进入装配页，点击“导入 STEP · 对齐”。可以分别导入已定位的器件和壳体。通过安装柱或连接器中心匹配 XY，单点平移不解算旋转。板体与器件 STEP 检查三角面相交，无法排除包含、模型缺失或公差。切换工程后清除临时装配数据。几何放行仍需原有 STL 和规则检查。
 
 修好副本的卡片展开“生产文件与物料核对”。导入报价 JSON 数组，例如 `[{"code":"C123","price":0.2,"stock":120,"currency":"CNY","heightMm":1.2,"package":"0603","equivalentGroup":"manual-A"}]`。示例数字仅供测试。替代料需相同人工分组与封装且库存足够，须人工复核。可显式查询[立创商城官方单料号签名地址](https://www.lcsc.com/docs/openapi/index.html)，仅发送该地址，不发送 PCB。不自动下单。本地预警阈值并非工厂承诺。签名或返回字段缺失时用已核对的清单。生产包从独立工程重新检查并调用嘉立创原生导出，仍需核对工艺、装配方向与清单。
+
+## 制造预检与工程估算
+
+打开交付卡片的“生产文件与物料核对”，点击“查看物料与制造预警”。报告中的数字按规则汇总。调用 `reviewBoard(text, {profile: {copper: '2oz', smt: 'standard'}})` 可以切换档位。默认 1oz、经济型。浏览器可从 `packages/core-geometry/src/jlc-dfm.js` 直接导入 `checkJlcDfm` 和四个计算函数，服务端也可通过 core-geometry 的 index.js 导入。
+
+- 外形按常规 FR4 单板、板厚至少 0.8 mm、当前 XY 朝向判断。层声明缺失时提示人工核对，尺寸及线宽暂按双层。1oz 单双层 / 多层线宽线距为 0.10 / 0.09 mm，2oz 为 0.16 / 0.15 mm。项目线宽推荐 0.15 mm，板边下限与建议分别为 0.20 和 0.30 mm。插件焊环按项目 0.13 mm 与所选工艺分列。详见[嘉立创 PCB 能力表](https://jlcpcb.com/capabilities/pcb-capabilities)。
+- 阻容按英制封装，经济型 0402、标准型 0201 是本项目筛选条件。标准型比[嘉立创贴装能力表](https://jlcpcb.com/capabilities/pcb-assembly-capabilities)列出的 01005 更保守。未应用特殊加价、超长板、薄板或拼板豁免。丝印和同网焊盘间距为预警项。线距按同层有网络名的线段折线减半线宽估计，板边检查包括铜区边界、过孔和焊盘。复杂焊盘按旋转矩形保守估算，槽孔按两轴，无法可靠解析的几何须人工复核。
+- 线宽使用 [IPC-2221 经验曲线](https://bspicesim.com/calculators/trace)，铜厚 35 / 70 μm，温升默认 10°C。trace 传 currentA 或 widthMm，layer 为 external 或 internal。minimumWidthMm 对应目标电流，safeWidthMm 按 1.5 倍电流反解。via 传成品孔径 holeMm，与默认 20 μm 孔铜构成环形截面，按内层系数估算。
+- transmission 传 riseTimeNs，FR4 默认 er 为 4.4，microstrip 以 (er+1)/2 近似，stripline 取 er。采用 [ST 的六分之一传播延时准则](https://www.st.com/content/ccc/resource/technical/document/application_note/group0/6b/b2/e3/f1/50/6d/47/0b/DM00257177/files/DM00257177.pdf/jcr%3Acontent/translations/en.DM00257177.pdf#page=5)和 [TI 膝点带宽估算](https://www.ti.com/lit/ds/symlink/lsf0204.pdf#page=16)，10%～90% 上升时间对应 500/riseTimeNs MHz。skin 传 frequencyHz，按[铜趋肤深度公式](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=915483#page=8)返回 μm。实际载流和信号完整性还需要叠层、温度与回流路径资料。
+
+## 模型兼容验收
+
+`npm run test:llm-compat` 先做本地回环。当 DEEPSEEK_API_KEY 或 RELAY_API_KEY 与 RELAY_BASE_URL 已配置时，会向相应服务发送合成数据，可能计费。可用 DEEPSEEK_MODEL 或 RELAY_MODEL 指定模型。真实场景只读，按返回模型名、耗时、token 和工具结果核验，记录在 tmp/llm-compat-*。无密钥跳过，已配置但失败则命令非零退出。仅测本地用 `node --test --test-name-pattern=loopback benchmarks/live-llm-compat.mjs`。重试只针对幂等推理或查询的 429、502、503、504，最多一次。服务要求等待超过 1.5 秒时直接报告失败。
 
 ## 开发验收
 
