@@ -132,10 +132,11 @@
 
           <div class="toolbar-right">
             <div class="zoom-group">
-              <button id="btnZoomOut" class="icon-btn" title="缩小">−</button>
-              <button id="btnZoomFit" class="icon-btn" title="适应画幅">适应</button>
-              <button id="btnZoomIn" class="icon-btn" title="放大">+</button>
+              <button id="btnZoomOut" class="icon-btn" title="缩小 (-)">−</button>
+              <button id="btnZoomFit" class="icon-btn" title="适应画幅 (K / Home)">适应</button>
+              <button id="btnZoomIn" class="icon-btn" title="放大 (+)">+</button>
             </div>
+            <button id="btnSave2dPng" type="button" class="icon-btn" title="保存当前 2D 画板高清 PNG 截图">截图</button>
             <button id="btnHighlightEda" class="btn btn-accent btn-sm" disabled title="在已打开的嘉立创 EDA 专业版画布上同步打红色高亮框并居中缩放">
               同步高亮到嘉立创
             </button>
@@ -173,7 +174,7 @@
             <option value="purple">优雅紫</option>
             <option value="yellow">明黄</option>
           </select></label>
-          <button id="fit3d" data-testid="fit3d">导入 STEP · 对齐</button><button id="home3d">复位</button>
+          <button id="fit3d" data-testid="fit3d">导入 STEP · 对齐</button><button id="btnNative3d" type="button" title="调用本机嘉立创导出整板真实 3D 模型">加载真实 3D</button><button id="btnSave3dPng" type="button" title="保存当前 3D 视图高清 PNG 截图">保存 3D 图</button><button id="home3d" title="视角复位 (K / Home)">复位</button>
         </div>
         <div id="editTools" hidden>
           <div class="studio-row" id="edgeTools">
@@ -355,6 +356,11 @@
         <button id="btnCloseCustomModal" type="button" class="icon-btn">关闭</button>
       </div>
       <form id="customForm" class="custom-form">
+        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="拖拽或点击选择本地 PCB / STL / 规则文件">
+          <div class="drop-title">拖入本地文件，或点击选择（支持 .PcbDoc / .epcb2 / .epro2 / .zip / .stl / .json）</div>
+          <div class="drop-sub">无需手抄路径，自动识别文件类型并写入隔离工作区，原文件保持零改动</div>
+          <input id="dropFileInput" type="file" multiple hidden accept=".pcbdoc,.epcb2,.epro2,.zip,.stl,.step,.stp,.json" />
+        </div>
         <div class="preset-row">
           <button type="button" class="chip-btn" data-custom-preset="revb">板框越界示例</button>
           <button type="button" class="chip-btn" data-custom-preset="reva">正常板示例</button>
@@ -364,20 +370,32 @@
         </div>
         <label>
           <span>旧板路径（对比时填写）</span>
-          <input id="customOldPath" class="input" type="text" value="" />
+          <div class="input-with-pick">
+            <input id="customOldPath" class="input" type="text" value="" />
+            <button type="button" class="icon-btn pick-btn" data-pick-target="customOldPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip">选文件</button>
+          </div>
         </label>
         <label>
           <span>要查看的 PCB（工程目录、.eprj3、.epcb2 或 Altium .PcbDoc）</span>
-          <input id="customNewPath" class="input" type="text" value="" required />
+          <div class="input-with-pick">
+            <input id="customNewPath" class="input" type="text" value="" required />
+            <button type="button" class="icon-btn pick-btn" data-pick-target="customNewPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip">选文件</button>
+          </div>
         </label>
         <div class="form-row-2">
           <label>
             <span>外壳 STL 路径</span>
-            <input id="customStlPath" class="input" type="text" value="" />
+            <div class="input-with-pick">
+              <input id="customStlPath" class="input" type="text" value="" />
+              <button type="button" class="icon-btn pick-btn" data-pick-target="customStlPath" data-pick-accept=".stl">选文件</button>
+            </div>
           </label>
           <label>
             <span>检查规则路径（JSON）</span>
-            <input id="customRulesPath" class="input" type="text" value="" />
+            <div class="input-with-pick">
+              <input id="customRulesPath" class="input" type="text" value="" />
+              <button type="button" class="icon-btn pick-btn" data-pick-target="customRulesPath" data-pick-accept=".json">选文件</button>
+            </div>
           </label>
         </div>
         <div class="form-row-2">
@@ -386,8 +404,8 @@
             <input id="customPcbMember" class="input" type="text" placeholder="单板工程留空即可" />
           </label>
           <label>
-            <span>自定义规则 JSON（优先使用）</span>
-            <input id="customRulesJson" class="input" type="text" placeholder='留空使用上方 rules.json' />
+            <span class="label-head-row"><span>自定义规则 JSON（优先使用）</span><button type="button" id="btnSuggestRules" class="mini-action-btn">✨ 自动生成规则</button></span>
+            <input id="customRulesJson" class="input" type="text" placeholder='留空使用上方 rules.json 或点右侧自动生成' />
           </label>
         </div>
         <div class="file-tip">只读打开只需填写 PCB 路径，不会调用付费模型。改板请同时填写旧板、外壳和检查规则。</div>
@@ -402,12 +420,16 @@
   <div role="status" id="toast" class="toast hidden"></div>
   <script type="module" src="/app.js"></script>
   <dialog id="keyHelp">
-    <h3>画板操作</h3>
-    <p>滚轮缩放，按住右键平移，双击空白适应全板。按 Shift 逐个多选，或直接拖框。</p>
-    <p>用 T / B / 1 / 2 切层，Shift + S 单层查看，Q 切换单位。按 [ 或 ] 收起两侧，反斜杠收起检查栏。</p>
-    <p>M 测距，W 走线，L 切拐角，V 加过孔。走线时切换铜层会自动加过孔。多边形双击收尾，Esc 退出。Ctrl + Z 撤销，Ctrl + Y 重做。</p>
-    <p>手绘草图可导出 JSON，切换工程后清空。按 Shift 选两个同网焊盘再用 AI 布线，或输入「将 R1 移至 (3, 0.3) mm」。核对建议后点击确认，程序在副本中写入走线或移动贴片器件并检查随动导线，并执行嘉立创 DRC。</p>
-    <p>3D 中左键旋转、右键平移、滚轮缩放。器件使用焊盘范围和设定高度估算，剖视用于观察，检查以规则指定的截面为准。</p>
+    <h3>嘉立创 EDA 风格快捷键</h3>
+    <div class="hotkey-grid">
+      <div class="hotkey-row"><strong>视图切换</strong><span><kbd>Alt+2</kbd> 2D 画板 · <kbd>Alt+3</kbd> 3D 装配 · <kbd>Alt+4</kbd> 联动 · <kbd>Alt+5</kbd> 剖面</span></div>
+      <div class="hotkey-row"><strong>铜层切换</strong><span><kbd>T</kbd> 顶层 · <kbd>B</kbd> 底层 · <kbd>1</kbd>/<kbd>2</kbd> 内层 · <kbd>Shift+S</kbd> 单层开关</span></div>
+      <div class="hotkey-row"><strong>视野与亮度</strong><span><kbd>K</kbd> / <kbd>Home</kbd> / <kbd>Ctrl+0</kbd> 适应全板 · <kbd>+</kbd>/<kbd>-</kbd> 缩放 · <kbd>H</kbd> 亮度模式 · <kbd>D</kbd> 变化对比</span></div>
+      <div class="hotkey-row"><strong>测量与导航</strong><span><kbd>M</kbd> / <kbd>Alt+M</kbd> 测距 · <kbd>Shift+M</kbd> 清尺 · <kbd>Q</kbd> mm/mil · <kbd>G</kbd> 网格 · <kbd>Ctrl+F</kbd> 搜器件/网络</span></div>
+      <div class="hotkey-row"><strong>草图与改板</strong><span><kbd>W</kbd> / <kbd>Alt+W</kbd> 走线 · <kbd>V</kbd> / <kbd>Alt+V</kbd> 过孔 · <kbd>Alt+P</kbd> 铜区 · <kbd>Alt+R</kbd> 框 · <kbd>Alt+K</kbd> 禁布 · <kbd>L</kbd>/<kbd>Space</kbd> 拐角</span></div>
+      <div class="hotkey-row"><strong>编辑与面板</strong><span><kbd>Ctrl+Z</kbd> 撤销 · <kbd>Ctrl+Y</kbd> 重做 · <kbd>Esc</kbd> 取消 · <kbd>[</kbd> <kbd>]</kbd> <kbd>\</kbd> 收起面板</span></div>
+    </div>
+    <p class="hotkey-tip">操作说明：滚轮缩放、右键平移、双击空白适应全板；可直接把本地 PCB/STL 文件拖进画布打开。</p>
     <form method="dialog"><button>关闭</button></form>
   </dialog>
 <dialog id="wireSettings" class="wire-dialog">

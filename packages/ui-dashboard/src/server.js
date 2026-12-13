@@ -37,6 +37,7 @@ import { runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
 import { extractPcbScene } from './pcb-preview.js';
 import { createRepairStore } from './repairs.js';
 import { resolveAltiumProject } from './altium-import.js';
+import { loadAssemblyBoards, saveUploadedFile, suggestAssemblyRules } from './studio-files.js';
 import { resolvedPath } from '../../fit-agent/src/evidence.js';
 
 import { appVersion, extensionStatus, localModelStatus } from '../../../scripts/runtime-status.mjs';
@@ -45,6 +46,7 @@ const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const publicDir = path.resolve(__dirname, '..', 'public');
 const benchmarksDir = path.join(repoRoot, 'benchmarks');
 const workRoot = path.join(repoRoot, 'tmp');
+const resolveAltium = input => resolveAltiumProject(input, { cacheRoot: path.join(workRoot, 'altium-imports') });
 
 async function tempRun(prefix) {
   if (path.relative(workRoot, await resolvedPath(workRoot))) throw new Error('临时目录不能指向仓库外部');
@@ -79,17 +81,51 @@ async function readJson(p) {
   return JSON.parse(await readFile(p, 'utf8'));
 }
 
-async function readRequestBody(req) {
+async function readRequestBytes(req, maxBytes = Infinity) {
+  const tooLarge = () => Object.assign(new Error('请求内容超过大小限制'), { status: 413 });
+  if (Number(req.headers['content-length']) > maxBytes) throw tooLarge();
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
+  let size = 0;
+  // Keep the socket available for a 413 when exiting the loop early.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBytes) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function readRequestBody(req, maxBytes) {
+  const raw = (await readRequestBytes(req, maxBytes)).toString('utf8').trim();
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    throw Object.assign(new Error('请求 JSON 格式无效'), { status: 400 });
+  }
+}
+
+async function readUpload(req) {
+  const type = req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
+  if (type === 'application/json') {
+    const { filename, base64 } = await readRequestBody(req, 68 * 1024 * 1024) ?? {};
+    if (typeof base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)
+        || (base64.endsWith('=') ? base64.length % 4 !== 0 : base64.length % 4 === 1)) {
+      throw Object.assign(new Error('请提供有效的 base64 文件内容'), { status: 400 });
+    }
+    return { filename, bytes: Buffer.from(base64, 'base64') };
+  }
+  const bytes = await readRequestBytes(req, 48 * 1024 * 1024);
+  try {
+    return { filename: decodeURIComponent(req.headers['x-filename'] || ''), bytes };
+  } catch {
+    throw Object.assign(new Error('文件名编码无效'), { status: 400 });
+  }
 }
 
 const CORS_HEADERS = {
   'Vary': 'Origin',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Filename',
 };
 
 function sendJson(res, status, data) {
@@ -1249,6 +1285,17 @@ export function createDashboardServer({
         return sendJson(res, 200, data);
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/studio/upload') {
+        const { filename, bytes } = await readUpload(req);
+        const saved = await saveUploadedFile({ filename, bytes, uploadRoot: path.join(workRoot, 'uploads'), repoRoot });
+        return sendJson(res, 200, { ok: true, ...saved });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/studio/suggest-rules') {
+        const body = await readRequestBody(req);
+        const suggested = await suggestAssemblyRules({ ...body, resolveAltium });
+        return sendJson(res, 200, { ok: true, ...suggested });
+      }
+
       if(req.method==='GET' && url.pathname==='/api/studio/3d-library'){
         const item=await lookupModel(Object.fromEntries(url.searchParams));
         if(!item)return sendJson(res,404,{ok:false,error:'本地未匹配模型'});
@@ -1338,7 +1385,7 @@ export function createDashboardServer({
           const proDir = path.join(benchmarksDir, 'pro-datum');
           const revB = path.join(proDir, 'RevB');
           const importedProject = !body.binding && typeof requestedProjectDir === 'string' && requestedProjectDir.trim()
-            ? await resolveAltiumProject(requestedProjectDir, { cacheRoot: path.join(workRoot, 'altium-imports') })
+            ? await resolveAltium(requestedProjectDir)
             : null;
           const effectiveRequestedDir = importedProject?.convertedDir ?? requestedProjectDir;
           const project = /\.eprj3$/i.test(effectiveRequestedDir) ? path.dirname(effectiveRequestedDir) : effectiveRequestedDir;
@@ -1493,12 +1540,12 @@ export function createDashboardServer({
 
       if (req.method === 'POST' && url.pathname === '/api/analyze-custom') {
         const body = await readRequestBody(req);
-        const { oldPath, newPath, stlPath, rulesPath, rulesJson } = body;
-        const oldBoard = await loadBoardFromPath(oldPath);
-        const newBoard = await loadBoardFromPath(newPath, { pcbMember: body.newPcbMember || undefined });
+        const { stlPath, rulesPath, rulesJson } = body;
+        const { baseline: oldBoard, candidate: newBoard, resolvedNewPath: newPath } =
+          await loadAssemblyBoards({ ...body, resolveAltium });
         const stlFile = await loadStlFromPath(stlPath);
-        const rules = rulesJson ? JSON.parse(rulesJson) : await readJson(rulesPath);
-        const analysis = await analyze(oldBoard, newBoard, stlFile, rules);
+        const rules = rulesJson || await readJson(rulesPath);
+        const analysis = await analyze(oldBoard, newBoard, stlFile, typeof rules === 'string' ? JSON.parse(rules) : rules);
         let obstacleSummary = null;
         if (/\.epcb2$/i.test(newPath) && (await exists(newPath))) {
           const scan = scanPcbObstacles(await readFile(newPath, 'utf8'));
@@ -1680,6 +1727,8 @@ export function createDashboardServer({
     } catch (error) {
       if (res.destroyed) return;
       const status = error.code === 'ENOENT' ? 404 : error.status;
+      // Discard remaining chunks without buffering. A forced close can reset the client before it sees 413.
+      if (status === 413 && !req.complete) req.resume();
       sendJson(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500,
         { ok: false, error: error instanceof Error ? error.message : String(error),
           ...(error.stale ? { status: 'stale', stale: true, rebindRequired: true, recovery } : {}),

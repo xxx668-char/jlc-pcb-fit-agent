@@ -803,6 +803,25 @@ export function createAssembly($, syncState = () => {}) {
       rebuild();
       if (first) fit();
     },
+    async loadNative3d() {
+      if (!args) throw Error('请先打开工程进入 3D 视图');
+      const current = args;
+      abort?.abort();
+      abort = new AbortController();
+      $('assemblyInfo').textContent = '正在调用嘉立创导出整板 3D…';
+      const models = await loadModels('native', current, abort.signal);
+      if (args !== current || !current.valid()) return;
+      library = models.library;
+      nativeData = models.nativeData;
+      modelNote = models.note;
+      rebuild();
+      fit();
+    },
+    capturePng() {
+      if (!args) throw Error('当前无 3D 模型');
+      render();
+      return renderer.domElement.toDataURL('image/png');
+    },
     dispose() {
       abort?.abort();
       observer.disconnect();

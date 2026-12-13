@@ -655,12 +655,44 @@ export function createStudio({
       if (['z', 'y'].includes(k)) {
         e.preventDefault();
         undo(k === 'y' || e.shiftKey);
+      } else if (k === 'f') {
+        e.preventDefault();
+        showTree(true);
+        $('objectSearch')?.focus();
+      } else if (k === '0') {
+        e.preventDefault();
+        if (view === 'flat' || view === 'dual') $('btnZoomFit').click();
+        else $('home3d')?.click();
       }
+      return;
+    }
+    if (e.altKey) {
+      const viewTab = { '2': 'flatTab', '3': 'assemblyTab', '4': 'dualTab', '5': 'cutTab' }[k];
+      if (viewTab) {
+        e.preventDefault();
+        const tab = $(viewTab);
+        if (tab && !tab.disabled) tab.click();
+        else toast('当前工程无可用 3D/剖面数据');
+        return;
+      }
+      if (view !== 'flat' && view !== 'dual') return;
+      if (k === 'w') { e.preventDefault(); setTool('track'); }
+      else if (k === 'v') { e.preventDefault(); if (tool === 'track' && pending.length) addVia(pending.at(-1)); else setTool('via'); }
+      else if (k === 'p') { e.preventDefault(); setTool('fill'); }
+      else if (k === 'r') { e.preventDefault(); setTool('rect'); }
+      else if (k === 'k') { e.preventDefault(); setTool('keepout'); }
+      else if (k === 'm') { e.preventDefault(); $('toolRuler').click(); }
       return;
     }
     if (k === '?') return $('hotkeys').click();
     const pane = { '[': 'Left', ']': 'Right', '\\': 'Bottom' }[k];
     if (pane) return $('toggle' + pane).click();
+    if (k === 'k' || e.key === 'Home') {
+      e.preventDefault();
+      if (view === 'flat' || view === 'dual') $('btnZoomFit').click();
+      else $('home3d')?.click();
+      return;
+    }
     if (view !== 'flat' && view !== 'dual') return;
     if (k === 'escape') {
       setTool('');
@@ -669,8 +701,38 @@ export function createStudio({
     }
     if (k === 'q') $('unit').click();
     if (e.shiftKey && k === 's') $('solo').click();
+    if (e.shiftKey && k === 'm') {
+      if (!$('btnClearRuler')?.classList.contains('hidden')) $('btnClearRuler').click();
+      return;
+    }
     if (k === 'l') $('bend').click();
+    if (e.code === 'Space' && tool === 'track' && !e.target.closest('button,a,select,input,textarea')) {
+      e.preventDefault();
+      $('bend').click();
+      return;
+    }
     if (k === 'm') $('toolRuler').click();
+    if (k === '+' || k === '=') return $('btnZoomIn').click();
+    if (k === '-') return $('btnZoomOut').click();
+    if (k === 'g') {
+      const gridSel = $('grid');
+      if (gridSel) {
+        gridSel.selectedIndex = (gridSel.selectedIndex + 1) % gridSel.options.length;
+        gridSel.dispatchEvent(new Event('change'));
+        toast('吸附网格：' + gridSel.options[gridSel.selectedIndex].text);
+      }
+      return;
+    }
+    if (k === 'h') {
+      const bm = $('brightnessMode');
+      if (bm) {
+        bm.selectedIndex = (bm.selectedIndex + 1) % bm.options.length;
+        bm.dispatchEvent(new Event('change'));
+        toast('画布亮度：' + bm.options[bm.selectedIndex].text);
+      }
+      return;
+    }
+    if (k === 'd' && $('diffToggle') && !$('diffToggle').disabled) return $('diffToggle').click();
     if (k === 'w') {
       e.preventDefault();
       setTool('track');
@@ -737,6 +799,36 @@ export function createStudio({
     }
   }
   for (const name of ['flat', 'dual', 'assembly', 'cut']) $(name + 'Tab').onclick = () => switchView(name);
+  if ($('btnNative3d')) {
+    $('btnNative3d').onclick = async () => {
+      if (!assembly) return toast('请先切换到 3D 视图');
+      const btn = $('btnNative3d');
+      btn.disabled = true;
+      try {
+        await assembly.loadNative3d();
+        toast('已叠加嘉立创真实 3D 模型');
+      } catch (err) {
+        toast(err.message);
+        $('assemblyInfo').textContent = '原生 3D 不可用 · ' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+  if ($('btnSave3dPng')) {
+    $('btnSave3dPng').onclick = () => {
+      if (!assembly) return toast('请先切换到 3D 视图');
+      try {
+        const a = document.createElement('a');
+        a.href = assembly.capturePng();
+        a.download = 'pcb-3d-' + Date.now() + '.png';
+        a.click();
+        toast('已保存 3D 高清截图');
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  }
   return {
     reset,
     render,

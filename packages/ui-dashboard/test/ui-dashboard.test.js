@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createDashboardServer } from '../src/server.js';
 import { resolveAltiumProject } from '../src/altium-import.js';
+import { saveUploadedFile, suggestAssemblyRules } from '../src/studio-files.js';
 import { createProjectCopy } from '../../eda-bridge/src/index.js';
 import { createRepairStore } from '../src/repairs.js';
 import { verifyArchive } from './verify-archive.js';
@@ -70,6 +71,140 @@ test('只读看板仅在请求巡检时增加一次综合检查，并逐项解�
 const pro = path.join(repoRoot, 'benchmarks', 'pro-datum');
 const readOnlyFit = { ...readOnlyBoard, task: '查找问题', oldPath: path.join(pro, 'RevA'),
   newProjectDir: path.join(pro, 'RevB'), stlPath: path.join(pro, 'housing.stl'), rulesPath: path.join(pro, 'fixed.json') };
+
+test('POST /api/studio/upload 隔离保存原始 PCB 和 base64 STL，拒绝非法名称及空文件', async t => {
+  const base = await listen(t, createDashboardServer());
+  const url = base + '/api/studio/upload';
+  const root = path.join(repoRoot, 'tmp', 'uploads');
+  const raw = (filename, body) => fetch(url, {
+    method: 'POST', headers: { 'X-Filename': encodeURIComponent(filename) }, body,
+  });
+  const board = await readFile(path.join(pro, 'RevA', 'pcb', 'PCB1.epcb2'));
+  const shell = await readFile(readOnlyFit.stlPath);
+  const uploads = [];
+  for (const [filename, bytes] of [['样板.epcb2', board], ['housing.STL', shell], ['样板.epcb2', board]]) {
+    const response = bytes === board ? await raw(filename, bytes)
+      : await post(url, { filename, base64: bytes.toString('base64') });
+    const saved = await response.json();
+    assert.equal(response.status, 200, saved.error);
+    assert.equal(saved.ok, true);
+    const dir = path.dirname(saved.path);
+    assert.equal(path.dirname(dir), root);
+    assert.match(path.basename(dir), /^[0-9a-f]{8}-[0-9a-f]{3}$/);
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    uploads.push(saved.path);
+    assert.equal(saved.path, path.join(dir, filename));
+    assert.equal(saved.name, filename);
+    assert.equal(saved.ext, path.extname(filename).toLowerCase());
+    assert.equal(saved.bytes, bytes.length);
+    assert.equal(saved.sha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.deepEqual(await readFile(saved.path), bytes);
+  }
+  assert.equal(new Set(uploads.map(file => path.dirname(file))).size, 3);
+  const [oldPath, stlPath, newPath] = uploads;
+  const suggested = await post(base + '/api/studio/suggest-rules', { oldPath, stlPath, newPath });
+  assert.equal(suggested.status, 200);
+  assert.deepEqual((await suggested.json()).summary.stlZRangeMm, [-1, 1]);
+  for (const filename of ['', 'bad.exe', '../bad.epcb2', 'sub\\bad.stl', 'a..b.zip', 'a:b.json', 'a\0b.stp', 'a\nb.step']) {
+    assert.equal((await raw(filename, board)).status, 400, filename);
+  }
+  assert.equal((await raw('empty.epcb2', Buffer.alloc(0))).status, 400);
+  assert.equal((await post(url, { filename: 'bad.stl', base64: '%%%' })).status, 400);
+  const invalidHeader = await fetch(url, { method: 'POST', headers: { 'X-Filename': '%ZZ.stl' }, body: shell });
+  assert.equal(invalidHeader.status, 400);
+});
+
+test('POST /api/studio/upload 超过 48 MiB 时客户端能读到 413 响应', async t => {
+  const server = createDashboardServer();
+  t.after(() => server.closeAllConnections());
+  const url = await listen(t, server) + '/api/studio/upload';
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'X-Filename': 'large.stl' }, body: Buffer.alloc(48 * 1024 * 1024 + 1),
+  });
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).ok, false);
+});
+
+test('saveUploadedFile 按字节限流，拒绝错误类型和指向 tmp 以外的目录链接', async t => {
+  const root = await mkdtemp(path.join(repoRoot, 'tmp', 'upload-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const uploadRoot = path.join(root, 'tmp', 'uploads');
+  const input = { filename: 'test.stp', repoRoot: root, uploadRoot, bytes: new Uint8Array([1, 2]), maxBytes: 2 };
+  await assert.rejects(saveUploadedFile({ ...input, maxBytes: 1 }), { status: 413 });
+  await assert.rejects(saveUploadedFile({ ...input, filename: 123 }), { status: 400 });
+  await assert.rejects(saveUploadedFile({ ...input, bytes: 'ab' }), { status: 400 });
+  assert.deepEqual(await readdir(root), []);
+  const saved = await saveUploadedFile(input);
+  assert.equal(saved.bytes, 2);
+  const outside = path.join(root, 'tmp-other');
+  const link = path.join(root, 'tmp', 'link');
+  await mkdir(outside);
+  await symlink(outside, link, 'junction');
+  await assert.rejects(saveUploadedFile({ ...input, uploadRoot: link }), { status: 400 });
+  assert.deepEqual(await readdir(outside), []);
+});
+
+test('POST /api/studio/suggest-rules 生成的规则直接检出 RevB 内腔干涉并放行 RevA', async t => {
+  const base = await listen(t, createDashboardServer());
+  const url = base + '/api/studio/suggest-rules';
+  const input = { oldPath: readOnlyFit.oldPath, newPath: readOnlyFit.newProjectDir, stlPath: readOnlyFit.stlPath };
+  for (const newPath of [undefined, '  ', 42]) assert.equal((await post(url, { newPath })).status, 400);
+  const response = await post(url, input);
+  const { ok, rules, summary, error } = await response.json();
+  assert.equal(response.status, 200, error);
+  assert.equal(ok, true);
+  assert.deepEqual(rules, {
+    outline_join_tolerance_mm: 0.02,
+    placement: { pcb_origin: 'baseline_center', case_origin_mm: [0, 0], rotation_deg: 0, flip_y: false },
+    cavity: { slice_z_mm: [0], probe_mm: [0, 0], min_clearance_mm: 0.1 },
+    holes: [{ name: '安装孔组 1', reference: 'baseline', count: 1, pcb_diameter_mm: 1,
+      diameter_tolerance_mm: 0.1, position_tolerance_mm: 0.15 }],
+    lock_professional_pad_nets: false,
+  });
+  assert.deepEqual(summary, {
+    baselineSizeMm: [10, 4], candidateSizeMm: [10.5, 4], holeGroupCount: 1, totalHoles: 1,
+    lockedPinCount: 0, stlZRangeMm: [-1, 1], sliceZMm: [0],
+  });
+  for (const [newPath, expected] of [[input.newPath, 'fail'], [input.oldPath, 'pass']]) {
+    const checked = await post(base + '/api/analyze-custom', { ...input, newPath, rulesJson: rules });
+    const data = await checked.json();
+    assert.equal(checked.status, 200, data.error);
+    assert.equal(data.finalStatus, expected);
+    const { result } = data.analysis;
+    assert.equal(result.status, expected);
+    assert.equal(result.hole_checks[0].status, 'pass');
+    assert.equal(result.cavity_checks[0].baseline.status, 'pass');
+    assert.equal(result.cavity_checks[0].candidate.status, expected);
+    assert.equal(result.cavity_checks[0].candidate.outside_area_mm2, expected === 'fail' ? 0.4 : 0);
+  }
+});
+
+test('suggestAssemblyRules 缺省旧板沿用所选成员及锁网，按孔径分组并在偏移的 STL 中间切片', async t => {
+  const root = await mkdtemp(path.join(repoRoot, 'tmp', 'rules-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { copyDir } = await createProjectCopy(readOnlyFit.oldPath, path.join(root, 'multi'));
+  const newPcbMember = 'pcb/PCB2.epcb2';
+  await writeFile(path.join(copyDir, newPcbMember), await readFile(path.join(repoRoot, 'benchmarks/complex-mcu/pcb/PCB1.epcb2')));
+  const selected = await suggestAssemblyRules({ newPath: copyDir, newPcbMember });
+  assert.equal(selected.rules.lock_professional_pad_nets, true);
+  assert.deepEqual(selected.summary, {
+    baselineSizeMm: [60, 40], candidateSizeMm: [60, 40], holeGroupCount: 1, totalHoles: 4,
+    lockedPinCount: 87, stlZRangeMm: null, sliceZMm: [0],
+  });
+
+  const oldPath = path.join(root, 'plain.json'), newPath = path.join(root, 'holes.json');
+  const standard = holes => JSON.stringify({ head: { docType: 3 }, shape: ['RECT~0~0~40~20~10',
+    ...holes.map((mm, i) => 'HOLE~' + (5 + 10 * i) + '~10~' + mm / 0.508 + '~h' + i)] });
+  await writeFile(oldPath, standard([]));
+  await writeFile(newPath, standard([2, 1.15, 1]));
+  const stlPath = path.join(root, 'offset.stl');
+  await writeFile(stlPath, 'solid test\nvertex 0 0 2\nvertex 1 0 3\nvertex 0 1 5\nendsolid test\n');
+  const fallback = await suggestAssemblyRules({ oldPath, newPath, stlPath });
+  assert.deepEqual(fallback.rules.holes.map(h => [h.count, h.pcb_diameter_mm]), [[2, 1.075], [1, 2]]);
+  assert.equal(fallback.summary.totalHoles, 3);
+  assert.deepEqual(fallback.summary.stlZRangeMm, [2, 5]);
+  assert.deepEqual(fallback.rules.cavity.slice_z_mm, [3.5]);
+});
 
 async function altiumFixture(t) {
   const root = await mkdtemp(path.join(repoRoot, 'tmp', 'altium-test-'));
@@ -149,7 +284,7 @@ test('Altium 拒绝接管已有会话及用户窗口，打开失败仅销毁本�
   assert.deepEqual(operations, [['session', 'close', '--session', 'new', '--destroy']]);
 });
 
-test('Altium 模拟后台 CLI 导入，失败清理、单次回环取件和 run-agent 缓存复用', async t => {
+test('Altium 模拟后台 CLI 导入，失败清理、单次回环取件和看板、装配检查缓存复用', async t => {
   const { sourcePath, bytes, fileName, sourceSha256 } = await altiumFixture(t);
   const cacheRoot = path.join(repoRoot, 'tmp', 'altium-imports');
   const cacheDir = path.join(cacheRoot, sourceSha256.slice(0, 16));
@@ -215,6 +350,14 @@ test('Altium 模拟后台 CLI 导入，失败清理、单次回环取件和 run-
   assert.deepEqual(reply.importedProject, { ...result, cached: true });
   assert.equal(reply.ledger.inputs.newProjectDir, result.convertedDir);
   assert.ok(reply.pcbScene.outlines.length);
+  const input = { oldPath: sourcePath, newPath: sourcePath, stlPath: readOnlyFit.stlPath };
+  const suggested = await (await post(base + '/api/studio/suggest-rules', input)).json();
+  assert.equal(suggested.ok, true, suggested.error);
+  const checked = await (await post(base + '/api/analyze-custom', {
+    ...input, rulesJson: JSON.stringify(suggested.rules),
+  })).json();
+  assert.equal(checked.finalStatus, 'pass', checked.error);
+  assert.ok(checked.pcbScene.outlines.length);
   assert.deepEqual(await readFile(sourcePath), bytes);
   assert.equal(closed, 2);
 });

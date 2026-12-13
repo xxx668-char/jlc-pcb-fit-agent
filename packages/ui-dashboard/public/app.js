@@ -1311,6 +1311,44 @@ $('btnHighlightEda').addEventListener('click', () => {
   locateInJlcEda({ markers: state.payload.markers });
 });
 
+$('btnSave2dPng')?.addEventListener('click', () => {
+  if (!state.payload || !svg.childElementCount) return showToast('请先加载 PCB 画布');
+  const rect = svg.getBoundingClientRect();
+  const w = Math.max(800, Math.round((rect.width || 900) * 2));
+  const h = Math.max(600, Math.round((rect.height || 680) * 2));
+  const clone = svg.cloneNode(true);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', String(w));
+  clone.setAttribute('height', String(h));
+  const raw = new XMLSerializer().serializeToString(clone);
+  const url = URL.createObjectURL(new Blob([raw], { type: 'image/svg+xml;charset=utf-8' }));
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#06080c';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    URL.revokeObjectURL(url);
+    canvas.toBlob((blob) => {
+      if (!blob) return showToast('导出截图失败');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `pcb-2d-${Date.now()}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      showToast('已保存 2D 高清截图');
+    }, 'image/png');
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    showToast('当前 SVG 暂不支持直接栅格化');
+  };
+  img.src = url;
+});
+
 $('btnReadEdaCtx').addEventListener('click', async () => {
   try {
     if ($('btnRunAgent').disabled) return;
@@ -1521,6 +1559,158 @@ document.querySelectorAll('[data-custom-preset]').forEach((btn) => {
       $('customPcbMember').value = 'pcb/PCB2.epcb2';
     }
   });
+});
+
+async function uploadLocalFile(file) {
+  const res = await fetch('/api/studio/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw new Error(data.error || `上传 ${file.name} 失败`);
+  return data;
+}
+
+async function applyDroppedFiles(fileList, explicitTargetId = null) {
+  const files = [...(fileList ?? [])];
+  if (!files.length) return [];
+  showToast(`正在上传 ${files.length} 个文件到隔离工作区…`);
+  const uploaded = [];
+  for (const file of files) {
+    const saved = await uploadLocalFile(file);
+    uploaded.push(saved);
+    if (explicitTargetId) {
+      $(explicitTargetId).value = saved.path;
+      continue;
+    }
+    const ext = saved.ext.toLowerCase();
+    if (ext === '.stl') $('customStlPath').value = saved.path;
+    else if (ext === '.json') {
+      $('customRulesPath').value = saved.path;
+      $('customRulesJson').value = '';
+    } else if (['.pcbdoc', '.epcb2', '.epro2', '.zip'].includes(ext)) {
+      $('customNewPath').value = saved.path;
+    }
+  }
+  showToast(`已导入 ${uploaded.map((u) => u.name).join('、')}`);
+  return uploaded;
+}
+
+const dropZone = $('dropZone');
+const dropInput = $('dropFileInput');
+if (dropZone && dropInput) {
+  dropZone.addEventListener('click', () => dropInput.click());
+  dropZone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      dropInput.click();
+    }
+  });
+  dropInput.addEventListener('change', async () => {
+    try {
+      await applyDroppedFiles(dropInput.files);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      dropInput.value = '';
+    }
+  });
+  for (const ev of ['dragenter', 'dragover']) {
+    dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropZone.classList.add('dragover');
+    });
+  }
+  for (const ev of ['dragleave', 'drop']) {
+    dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+    });
+  }
+  dropZone.addEventListener('drop', async (e) => {
+    try {
+      await applyDroppedFiles(e.dataTransfer?.files);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+document.querySelectorAll('.pick-btn').forEach((btn) => {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = btn.dataset.pickAccept || '';
+  picker.hidden = true;
+  document.body.append(picker);
+  btn.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', async () => {
+    try {
+      await applyDroppedFiles(picker.files, btn.dataset.pickTarget);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      picker.value = '';
+    }
+  });
+});
+
+const stageWrap = document.querySelector('.cad-stage-wrap');
+if (stageWrap) {
+  for (const ev of ['dragenter', 'dragover']) {
+    stageWrap.addEventListener(ev, (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      stageWrap.classList.add('dragover');
+    });
+  }
+  for (const ev of ['dragleave', 'drop']) {
+    stageWrap.addEventListener(ev, (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      stageWrap.classList.remove('dragover');
+    });
+  }
+  stageWrap.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    try {
+      const uploaded = await applyDroppedFiles(e.dataTransfer.files);
+      const hasPcb = uploaded.some((u) => ['.pcbdoc', '.epcb2', '.epro2', '.zip'].includes(u.ext));
+      const hasStl = uploaded.some((u) => u.ext === '.stl');
+      if (hasPcb && !hasStl) {
+        await openCustom(false);
+      } else if (uploaded.length) {
+        $('customModal').classList.remove('hidden');
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+$('btnSuggestRules')?.addEventListener('click', async () => {
+  const btn = $('btnSuggestRules');
+  const newPath = $('customNewPath').value.trim();
+  if (!newPath) return showToast('请先填写或选入「要查看的 PCB」');
+  btn.disabled = true;
+  try {
+    const res = await postJson('/api/studio/suggest-rules', {
+      oldPath: $('customOldPath').value.trim() || undefined,
+      newPath,
+      newPcbMember: $('customPcbMember').value.trim() || undefined,
+      stlPath: $('customStlPath').value.trim() || undefined,
+    });
+    $('customRulesJson').value = JSON.stringify(res.rules);
+    const s = res.summary || {};
+    showToast(`已生成规则：${s.totalHoles ?? 0} 个安装孔（${s.holeGroupCount ?? 0} 组）· 锁定引脚 ${s.lockedPinCount ?? 0} · 切片 Z = ${(s.sliceZMm ?? [0]).join(',')} mm`);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 function readCustomModalContext() {
