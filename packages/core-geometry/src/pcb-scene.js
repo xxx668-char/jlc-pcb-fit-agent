@@ -1,3 +1,4 @@
+import { component3d } from './component-3d-lib.js';
 import { readPatchDocument } from './epcb2.js';
 import { arcBySweep, circlePoints, round } from './geometry.js';
 import { mil, rectanglePath, strokePath, xyMm } from './pcb-obstacles.js';
@@ -150,17 +151,20 @@ export function extractPcbScene(
   }
 
   try {
-    const { board, footprints } = readPatchDocument(epcb2Text);
+    const { board, footprints, devices } = readPatchDocument(epcb2Text);
     const toCase = pcbToCase(placement, candidateOriginMm);
     const placementRot = Number(placement?.rotation_deg ?? 0);
 
     const designators = new Map();
     const designatorCoords = new Map();
-    const footprintRefs = new Map();
+    const footprintRefs = new Map(), properties = new Map();
     const padNetMap = new Map();
 
     for (const rec of board.entries) {
       if (rec.type === 'ATTR' && rec.data?.parentId) {
+        const {parentId,key,value} = rec.data;
+        if (!properties.has(parentId)) properties.set(parentId,Object.create(null));
+        properties.get(parentId)[key] = value;
         if (rec.data.key === 'Designator' && rec.data.value) {
           designators.set(rec.data.parentId, String(rec.data.value));
           if (Number.isFinite(rec.data.x) && Number.isFinite(rec.data.y)) {
@@ -198,7 +202,7 @@ export function extractPcbScene(
         holeWidthMm: mm(d.hole?.width), holeHeightMm: mm(d.hole?.height),
         offsetX: mm(d.padOffsetX ?? 0), offsetY: mm(d.padOffsetY ?? 0),
         holeMm: d.hole ? mm(Math.max(d.hole.width, d.hole.height)) : 0,
-        holeType: d.hole?.holeType,
+        holeType: d.hole?.holeType, holeRotationDeg:d.relativeAngle??0,
       };
     };
     const tracks = [];
@@ -303,7 +307,8 @@ export function extractPcbScene(
           holeMm: holeW || holeH ? round(Math.max(holeW, holeH) * mil, 4) : 0,
           shape: data.defaultPad?.padType || 'ELLIPSE',
           angleDeg: round(Number(data.padAngle ?? 0) + placementRot, 2),
-          plated: Boolean(data.plated),
+          locked: Boolean(data.locked), offsetPad:Boolean(data.padOffsetX || data.padOffsetY),
+          plated: data.plated===true,
           ...(manufacturing ? dimensions(data) : {}),
           isConflict: Boolean(cf),
           conflictDistanceMm: cf?.distance_mm ?? null,
@@ -329,16 +334,20 @@ export function extractPcbScene(
 
       if (type === 'COMPONENT' && Number.isFinite(data.x) && Number.isFinite(data.y)) {
         const compId = String(id);
-        const des = designators.get(compId) || (manufacturing && data.attrs?.Designator) || data.attrs?.Name || compId.slice(0, 8);
+        const attr = properties.get(compId);
+        const meta = devices.get(attr?.Device || data.attrs?.Device || data.deviceUuid);
+        const des = designators.get(compId) || data.attrs?.Designator || data.attrs?.Name || compId.slice(0, 8);
         const labelRawMil = designatorCoords.get(compId) ?? [data.x, data.y];
         const compCf = conflictMap.get(compId);
         const fpUuid = footprintRefs.get(compId) ?? data.footprintUuid ?? data.footprintId
-          ?? data.footprint ?? data.attrs?.Footprint;
+          ?? data.footprint ?? data.attrs?.Footprint ?? meta?.attributes?.Footprint;
         const fpEntries = fpUuid ? footprints.get(fpUuid) : null;
         components.push({
           id: compId,
           designator: des,
-          footprint: fpEntries?.find((entry) => entry.type === 'META')?.data.title ?? fpUuid ?? null,
+          ...component3d({...fpEntries?.find(e => e.type === 'META')?.data.attributes,
+            ...meta?.attributes, ...data.attrs, ...attr}, fpEntries?.find(e => e.type === 'META')?.data.title ?? fpUuid ?? null),
+          placementRotationDeg: placementRot, flipY:Boolean(placement.flip_y),
           modelName: data.attrs?.Name || '',
           layerId: data.layerId ?? 1,
           rawMil: [round(data.x, 2), round(data.y, 2)],
@@ -390,7 +399,8 @@ export function extractPcbScene(
                     placementRot,
                   2
                 ),
-                plated: fd.plated !== false,
+                locked:Boolean(fd.locked), offsetPad:Boolean(fd.padOffsetX || fd.padOffsetY),
+                plated: fd.hole ? fd.plated===true : fd.plated !== false,
                 ...(manufacturing ? dimensions(fd) : {}),
                 isConflict: Boolean(cf || netChanged),
                 conflictDistanceMm: cf?.distance_mm ?? null,
@@ -430,6 +440,7 @@ export function extractPcbScene(
     });
 
     return {
+      pcbFrame: { origin:toCase([0,0]), rotationDeg:placementRot, flipY:Boolean(placement.flip_y) },
       tracks,
       regions,
       silkscreen,

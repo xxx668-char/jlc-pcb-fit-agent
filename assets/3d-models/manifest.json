@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "units": "mm",
+  "models": [],
+  "example": {
+    "modelUuid": "fc143cca1e79419f9cd78b61e9279f08",
+    "lcscPart": "C23186",
+    "modelTitle": "R0603",
+    "footprint": "R0603",
+    "file": "passives/R0603.step"
+  }
+}

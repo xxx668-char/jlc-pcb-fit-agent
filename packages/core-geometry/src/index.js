@@ -10,3 +10,5 @@ export {
   patchTrimOutline,
   scanPcbObstacles,
 } from './patcher.js';
+
+export * from './component-3d-lib.js';

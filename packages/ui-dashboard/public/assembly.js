@@ -1,7 +1,7 @@
-import { meshContact, mountDelta, importStep } from './mesh-fit.js';
+import { meshContact, mountDelta, alignTwoMounts, importStep } from './mesh-fit.js';
 import * as T from 'three';
 import { OrbitControls } from '/vendor/OrbitControls.js';
-import { bounds } from './studio-geometry.js';
+import { bounds, trackLegs } from './studio-geometry.js';
 import { surfaceContacts } from './assembly-fit.js';
 
 const polygon = (points) => new T.Shape(points.map(([x, y]) => new T.Vector2(x, y)));
@@ -67,7 +67,7 @@ function label(text, span, ink = '#fff6dc') {
   return new T.Mesh(new T.PlaneGeometry(span, span * 0.31), mat);
 }
 
-function buildComponentMesh(designator, w, h, height, mats) {
+function buildComponentMesh(designator, w, h, height, mats, kind, pins) {
   const d = String(designator || '').toUpperCase();
   const grp = new T.Group();
   const addPart = (geo, mat, px = 0, py = 0, pz = 0) => {
@@ -79,7 +79,67 @@ function buildComponentMesh(designator, w, h, height, mats) {
   const horiz = w >= h;
   const term = Math.max(0.18, Math.min(w, h) * 0.22);
 
-  if (/^SW/.test(d)) {
+  if (['LQFP', 'TQFP', 'QFN'].includes(kind)) {
+    const qfn = kind === 'QFN',
+      body = qfn ? 0.97 : 0.78;
+    const n = Math.min(64, Math.max(2, Math.floor((pins || 32) / 4)));
+    addPart(new T.BoxGeometry(w * body, h * body, height * 0.9), mats.icBody, 0, 0, height * 0.55);
+    for (const sign of [-1, 1])
+      for (let i = 0; i < n; i++) {
+        const t = ((i + 0.5) / n - 0.5) * body * 0.9;
+        addPart(
+          new T.BoxGeometry(w * 0.14, (h * 0.34) / n, height * 0.13),
+          mats.silver,
+          sign * w * 0.43,
+          h * t,
+          height * 0.065,
+        );
+        addPart(
+          new T.BoxGeometry((w * 0.34) / n, h * 0.14, height * 0.13),
+          mats.silver,
+          w * t,
+          sign * h * 0.43,
+          height * 0.065,
+        );
+      }
+    addPart(
+      new T.CircleGeometry(Math.min(w, h) * 0.035, 16),
+      mats.silver,
+      -w * 0.29,
+      h * 0.29,
+      height + 0.001,
+    );
+  } else if (kind === 'TYPE-C') {
+    for (const sign of [-1, 1]) {
+      addPart(new T.BoxGeometry(w, h, height * 0.09), mats.silver, 0, 0, height * (0.5 + sign * 0.455));
+      addPart(new T.BoxGeometry(w * 0.045, h, height * 0.82), mats.silver, sign * w * 0.4775, 0, height / 2);
+    }
+    addPart(new T.BoxGeometry(w * 0.91, h * 0.48, height * 0.82), mats.darkBody, 0, h * 0.26, height / 2);
+    addPart(new T.BoxGeometry(w * 0.73, h * 0.78, height * 0.19), mats.darkBody, 0, 0, height / 2);
+    for (let i = 0; i < 12; i++)
+      addPart(
+        new T.BoxGeometry(w * 0.022, h * 0.32, height * 0.012),
+        mats.gold,
+        w * (i - 5.5) * 0.053,
+        -h * 0.21,
+        height * 0.6,
+      );
+  } else if (kind === 'CRYSTAL') {
+    addPart(new T.BoxGeometry(w, h, height * 0.34), mats.darkBody, 0, 0, height * 0.17);
+    addPart(new T.BoxGeometry(w * 0.98, h * 0.98, height * 0.1), mats.silver, 0, 0, height * 0.39);
+    addPart(new T.BoxGeometry(w * 0.93, h * 0.91, height * 0.56), mats.silver, 0, 0, height * 0.72);
+  } else if (kind === 'CAP-ELEC') {
+    const r = Math.min(w, h) * 0.48;
+    addPart(new T.BoxGeometry(w, h, height * 0.1), mats.darkBody, 0, 0, height * 0.05);
+    addPart(
+      new T.CylinderGeometry(r, r, height * 0.9, 40).rotateX(Math.PI / 2),
+      mats.silver,
+      0,
+      0,
+      height * 0.55,
+    );
+    addPart(new T.BoxGeometry(r * 0.34, r * 1.25, 0.015), mats.darkBody, -r * 0.54, 0, height);
+  } else if (/^SW/.test(d)) {
     const baseH = Math.max(0.25, height * 0.62);
     const capH = Math.max(0.12, height * 0.14);
     const btnH = Math.max(0.15, height - baseH);
@@ -147,10 +207,15 @@ function buildComponentMesh(designator, w, h, height, mats) {
   return grp;
 }
 
-function buildBoard(group, scene, points, z, thickness, height, commands, edge, maskKey = 'green') {
+function buildBoard(group, scene, points, z, thickness, height, commands, edge, maskKey = 'green', library) {
   const pal = SOLDER_MASK_PALETTES[maskKey] ?? SOLDER_MASK_PALETTES.green;
   const shape = polygon(points);
-  const pads = [...(scene?.pads ?? []), ...(scene?.vias ?? [])];
+  const legs = commands.filter((c) => c.type === 'track').flatMap(trackLegs);
+  const pads = [
+    ...(scene?.pads ?? []),
+    ...(scene?.vias ?? []),
+    ...legs.filter((l) => l.via).map((l) => ({ xy: l.via, holeMm: 0.3, outerMm: 0.7, plated: true })),
+  ];
 
   const gold = new T.MeshStandardMaterial({
     color: 0xe3b856,
@@ -185,6 +250,7 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
   });
 
   const compMats = {
+    gold,
     darkBody: new T.MeshStandardMaterial({ color: 0x202731, roughness: 0.52, metalness: 0.08 }),
     icBody: new T.MeshStandardMaterial({ color: 0x1b212a, roughness: 0.44, metalness: 0.1 }),
     resBody: new T.MeshStandardMaterial({ color: 0x242b35, roughness: 0.42, metalness: 0.06 }),
@@ -257,13 +323,7 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
   }
 
   // Top/Bottom copper traces + Silkscreen
-  const paths = [
-    ...(scene?.tracks ?? []),
-    ...(scene?.silkscreen ?? []),
-    ...commands
-      .filter((c) => c.type === 'track')
-      .map((c) => ({ ...c, layerId: c.layer, widthMm: c.widthMm ?? 0.2 })),
-  ];
+  const paths = [...(scene?.tracks ?? []), ...(scene?.silkscreen ?? []), ...legs];
   const batches = new Map();
   for (const p of paths) {
     if (![1, 2, 3, 4].includes(p.layerId)) continue;
@@ -281,8 +341,24 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
         dx = ((y - b) * r) / length,
         dy = ((a - x) * r) / length;
       vertices.push(
-        x - dx, y - dy, dz, x + dx, y + dy, dz, a + dx, b + dy, dz,
-        x - dx, y - dy, dz, a + dx, b + dy, dz, a - dx, b - dy, dz,
+        x - dx,
+        y - dy,
+        dz,
+        x + dx,
+        y + dy,
+        dz,
+        a + dx,
+        b + dy,
+        dz,
+        x - dx,
+        y - dy,
+        dz,
+        a + dx,
+        b + dy,
+        dz,
+        a - dx,
+        b - dy,
+        dz,
       );
     }
   }
@@ -307,19 +383,63 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
         ].map(([dx, dy]) => [o.xy[0] + (dx * o.widthMm) / 2, o.xy[1] + (dy * o.heightMm) / 2]),
       ),
     );
-    const [x, y] = pins.length ? [(l + r) / 2, (d + u) / 2] : p.xy;
-    const w = Math.max(0.6, (r - l) * 0.82),
-      h = Math.max(0.6, (u - d) * 0.82),
-      side = p.layerId === 2 ? -1 : 1;
+    const data = library?.get(p.id);
+    const sized = p.sizeMm?.[0] && p.sizeMm?.[1];
+    const [x, y] = sized || data || !pins.length ? p.xy : [(l + r) / 2, (d + u) / 2];
+    const w = p.sizeMm?.[0] || Math.max(0.6, (r - l) * 0.82),
+      h = p.sizeMm?.[1] || Math.max(0.6, (u - d) * 0.82);
+    const side = p.layerId === 2 ? -1 : 1;
+    const base = z + (side * thickness) / 2;
+    let top = base;
     if (height > 0) {
-      const comp = buildComponentMesh(p.designator, w, h, height, compMats);
-      comp.position.set(x, y, z + (side * thickness) / 2);
-      if (side < 0) comp.rotation.x = Math.PI;
+      const comp = new T.Group();
+      let body;
+      if (data) {
+        const geo = new T.BufferGeometry();
+        geo.setAttribute('position', new T.BufferAttribute(data.slice(), 3));
+        geo.computeVertexNormals();
+        body = new T.Mesh(geo, compMats.silver);
+      } else
+        body = buildComponentMesh(
+          p.designator,
+          w,
+          h,
+          p.sizeMm?.[2] || height,
+          compMats,
+          p.packageKind,
+          pins.length,
+        );
+      if (sized || data) {
+        const bounds = new T.Box3().setFromObject(body);
+        const size = bounds.getSize(new T.Vector3()),
+          center = bounds.getCenter(new T.Vector3());
+        const scale = new T.Group();
+        body.position.set(-center.x, -center.y, -bounds.min.z);
+        scale.add(body);
+        // A zero Z size delegates height to the imported model.
+        const dims = data ? p.transform?.sizeMm : p.sizeMm;
+        scale.scale.fromArray(size.toArray().map((v, i) => (dims?.[i] && v ? dims[i] / v : 1)));
+        const [rx, ry, rz] = p.rotationDeg.map(T.MathUtils.degToRad);
+        scale.rotation.set(rx, ry, rz, 'ZXY');
+        scale.position.fromArray(p.offsetMm);
+        comp.add(scale);
+        comp.rotation.z = T.MathUtils.degToRad(
+          (p.placementRotationDeg || 0) + (p.flipY ? -1 : 1) * p.angleDeg,
+        );
+        comp.scale.y = side * (p.flipY ? -1 : 1);
+        comp.scale.z = side;
+      } else {
+        comp.add(body);
+        if (side < 0) comp.rotation.x = Math.PI;
+      }
+      comp.position.set(x, y, base);
       comp.userData.part = p.designator || p.id;
       group.add(comp);
+      const box = new T.Box3().setFromObject(comp);
+      top = side > 0 ? box.max.z : box.min.z;
     }
     const text = label(p.designator || '', Math.min(w, h * 3, 6.5), pal.silk);
-    text.position.set(x, y, z + side * (thickness / 2 + height + 0.04));
+    text.position.set(x, y, top + side * 0.04);
     if (side < 0) text.rotation.x = Math.PI;
     group.add(text);
   }
@@ -341,6 +461,48 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
       ),
     );
   }
+}
+
+async function loadModels(mode, current, signal) {
+  if (mode === 'native') {
+    if (current.commands.length) throw Error('请先清空草图，再叠加已保存版本');
+    if (!current.source?.newProjectDir || !current.source.expectedSha256)
+      throw Error('请先载入本地工程并核对版本');
+    const r = await fetch('/api/studio/native-3d', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(current.source),
+      signal,
+    });
+    if (!r.ok) throw Error((await r.json()).error);
+    if (r.headers.get('X-PCB-SHA256') !== current.source.expectedSha256) throw Error('图页版本不匹配');
+    return {
+      nativeData: new Float32Array(await r.arrayBuffer()),
+      note: ' · 原生整板叠加，可能含自动生成模型，位置请复核',
+    };
+  }
+  if (mode !== 'library') return { note: '' };
+  const library = new Map(),
+    groups = new Map();
+  for (const p of current.scene?.components ?? []) {
+    const keys = new URLSearchParams();
+    for (const key of ['modelUuid', 'lcscPart', 'modelTitle', 'footprint']) if (p[key]) keys.set(key, p[key]);
+    if (!keys.size) continue;
+    const query = keys.toString();
+    if (!groups.has(query)) groups.set(query, []);
+    groups.get(query).push(p.id);
+  }
+  let budget = 96 * 1024 ** 2;
+  for (const [query, ids] of groups) {
+    const r = await fetch('/api/studio/3d-library?' + query, { signal });
+    if (r.status === 404) continue;
+    if (!r.ok) throw Error((await r.json()).error);
+    const data = new Float32Array(await r.arrayBuffer());
+    budget -= data.byteLength * ids.length;
+    if (budget < 0) throw Error('装配模型合计超过 96 MB，请简化模型');
+    for (const id of ids) library.set(id, data);
+  }
+  return { library, note: ' · 本地模型 ' + library.size + ' 件，其他按封装估算' };
 }
 
 export function createAssembly($) {
@@ -411,7 +573,8 @@ export function createAssembly($) {
         : '仅 PCB · 无已核对外壳') +
       (args.cut ? '　剖面 Y ' + y.toFixed(2) + ' mm' : '') +
       '　实物3D与板厚仅为预览，间隙以规则核对为准' +
-      contactInfo;
+      contactInfo +
+      (nativeData && args.commands.length ? ' · 有草图，暂隐藏原生整板' : modelNote);
     host.dataset.ready = 'true';
     render();
   }
@@ -419,6 +582,10 @@ export function createAssembly($) {
     override,
     partData,
     bound,
+    shellAngle = 0,
+    library,
+    nativeData,
+    modelNote = '',
     offset = [0, 0, 0];
   function imported(data, color) {
     const g = new T.BufferGeometry();
@@ -434,6 +601,7 @@ export function createAssembly($) {
     const data = override ?? sourceData;
     if (data) {
       const mesh = imported(data, 0x95cdff);
+      mesh.geometry.rotateZ(T.MathUtils.degToRad(shellAngle));
       mesh.geometry.translate(...offset);
       shell.add(mesh);
     }
@@ -448,10 +616,21 @@ export function createAssembly($) {
     const centerZ = Math.max(-10000, Math.min(10000, +$('boardZ').value || 0));
     const maskKey = $('solderMaskColor')?.value || 'green';
     free(board);
-    buildBoard(board, scene, pts, centerZ, thickness, height, commands, edge, maskKey);
+    buildBoard(board, scene, pts, centerZ, thickness, height, commands, edge, maskKey, library);
     contactInfo = '';
     const model = partData && imported(partData, 0xedac55);
     if (model) board.add(model);
+    if (nativeData && !commands.length) {
+      const obj = imported(nativeData, 0x728594);
+      obj.material.opacity = 0.65;
+      obj.material.depthWrite = false;
+      // Pro exports XY in board mm, Z=0 on the top copper surface.
+      const frame = scene?.pcbFrame;
+      obj.position.set(...(frame?.origin ?? [0, 0]), centerZ + thickness / 2);
+      obj.rotation.z = T.MathUtils.degToRad(frame?.rotationDeg ?? 0);
+      if (frame?.flipY) obj.scale.y = -1;
+      board.add(obj);
+    }
     const parts = board.children.filter((part) => part.userData.part);
     if (parts.length && shell.children.length) {
       const hits = surfaceContacts(parts, shell.children[0].geometry.attributes.position);
@@ -508,6 +687,27 @@ export function createAssembly($) {
     $('mountPoint').replaceChildren(
       ...targets.map((p) => new Option(p.designator || '孔 ' + p.id, JSON.stringify(p.xy))),
     );
+    $('mountB').replaceChildren(
+      ...targets.map((p) => new Option(p.designator || '孔 ' + p.id, JSON.stringify(p.xy))),
+    );
+    $('mountB').selectedIndex = 1;
+    $('alignTwo').disabled = targets.length < 2;
+    $('alignTwo').onclick = () => {
+      try {
+        const r = alignTwoMounts(
+          JSON.parse($('mountPoint').value),
+          JSON.parse($('mountB').value),
+          [$('mountX').valueAsNumber, $('mountY').valueAsNumber],
+          [$('mountBX').valueAsNumber, $('mountBY').valueAsNumber],
+        );
+        r.translationMm.forEach((v, i) => ($(axes[i]).value = v));
+        $('shellAngle').value = r.rotationDeg;
+        $('fitHint').textContent =
+          '绕 Z 旋转 ' + r.rotationDeg.toFixed(4) + '° · 孔距残差 ' + r.residualMm.toFixed(4) + ' mm';
+      } catch (e) {
+        $('fitHint').textContent = e.message;
+      }
+    };
     $('alignMount').disabled = !targets.length;
     $('alignMount').onclick = () => {
       try {
@@ -515,6 +715,7 @@ export function createAssembly($) {
           $('mountX').valueAsNumber,
           $('mountY').valueAsNumber,
         ]);
+        $('shellAngle').value = 0;
         d.forEach((n, i) => ($(axes[i]).value = n));
         $('fitHint').textContent = '建议平移 ' + d.join(', ') + ' mm，仅按单点对齐，请复核旋转方向和其他孔位';
       } catch (e) {
@@ -531,9 +732,19 @@ export function createAssembly($) {
       if (!delta.every((x) => Number.isFinite(x) && Math.abs(x) <= 10000))
         throw Error('平移量须在 ±10000 mm 内');
       $('fitHint').textContent = '本机计算中…';
-      const a = await importStep($('shellStep'), abort.signal);
-      const b = await importStep($('partStep'), abort.signal);
+      const angle = $('shellAngle').valueAsNumber;
+      if (!Number.isFinite(angle)) throw Error('请输入有效角度');
+      const signal = abort.signal;
+      const [a, b, models] = await Promise.all([
+        importStep($('shellStep'), signal),
+        importStep($('partStep'), signal),
+        loadModels($('modelSource').value, current, signal),
+      ]);
       if (args !== current || !current.valid()) throw Error('画板已变化');
+      shellAngle = angle;
+      library = models.library;
+      nativeData = models.nativeData;
+      modelNote = models.note;
       override = a;
       partData = b;
       offset = delta;
@@ -555,9 +766,12 @@ export function createAssembly($) {
       host.dataset.ready = 'false';
       const source = next.result?.case_sha256;
       const first = !args || args.result !== next.result;
-      if (bound !== next.owner) {
+      if (bound !== next.owner || args?.source?.expectedSha256 !== next.source?.expectedSha256) {
         bound = next.owner;
         override = partData = sourceData = hash = undefined;
+        shellAngle = 0;
+        library = nativeData = undefined;
+        modelNote = '';
         offset = [0, 0, 0];
         free(shell);
         $('fitDialog').querySelector('form').reset();

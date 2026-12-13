@@ -111,3 +111,14 @@ test('propagation, skin depth and invalid input rejection',()=>{
   assert.throws(()=>calcTransmissionLineLimit({riseTimeNs:-1}));
   assert.throws(()=>calcSkinDepth({frequencyHz:Infinity}));
 });
+
+test('slot axes rotate relative to the copper pad, independent of component angle',()=>{
+  const report=relativeAngle=>checkJlcDfm(board+row('PAD','slot90',{
+    centerX:m(5),centerY:m(8),layerId:12,netName:'GND',plated:true,padAngle:270,relativeAngle,
+    hole:{holeType:'SLOT',width:m(1.2),height:m(0.6)},
+    defaultPad:{padType:'OVAL',width:m(1.1),height:m(1.8)},
+  }));
+  assert.equal(get(report(90),'PTH_RING').valueMm,0.25);
+  assert.equal(status(report(-90),'PTH_PROCESS'),'pass');
+  assert.equal(status(report(0),'PTH_RING'),'fail');
+});

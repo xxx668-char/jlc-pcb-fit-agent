@@ -23,10 +23,11 @@ if (!isMainThread && workerData?.kind === 'fit-step') {
       }
   parentPort.postMessage(data.buffer, [data.buffer]);
 }
-let busy = false;
+const pending = [];
+let active = 0;
 export async function stepMesh(req) {
-  if (busy) throw Error('请等待上一次转换完成');
-  busy = true;
+  if (active >= 2) await new Promise(resolve => pending.push(resolve));
+  else active++;
   try {
     const chunks = [];
     let n = 0;
@@ -55,6 +56,7 @@ export async function stepMesh(req) {
       await worker.terminate();
     }
   } finally {
-    busy = false;
+    if (pending.length) pending.shift()();
+    else active--;
   }
 }

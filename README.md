@@ -1,6 +1,6 @@
 # JLC-PCB-Fit-Agent
 
-> **V1.1 开发与使用入口**　请先查看[工作流与支持范围](docs/V1_WORKFLOW.md)。工作台提供版本回退、后台核验、布线候选、STEP 装配预览和生产包。遇到问题时在左侧打开知识库，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
+> **V1.3 开发与使用入口**　请先查看[工作流与支持范围](docs/V1_WORKFLOW.md)。工作台提供版本回退、后台核验、布线候选、STEP 装配预览和生产包。遇到问题时在左侧打开知识库，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
 
 > 面向开源硬件改版与复刻的**嘉立创 EDA 板壳装配验收与安全闭环修复智能体**
 >
@@ -19,11 +19,11 @@
 执行 `npm run ext:build` 后运行 `node scripts/diagnose.mjs`，核对扩展包、同名 `.eext.json` 清单及 SHA-256。保存工作后在嘉立创「高级 → 扩展管理器」核对实际安装版本，按需手动导入当前包并检查启用状态。旧包与客户端配置保留。
 
 1. 在「对象导航」里选网络，按 **T / B / 1 / 2** 切层，按 **Shift + S** 单层查看。按 **?** 查看鼠标操作、测距和布线快捷键。
-2. 选择「联动」并排查看二维画板和三维外壳。「剖面」可以拖动剖切位置。器件以估算包络显示，实际限高需要核对器件尺寸。
+2. 选择「联动」并排查看二维画板和三维外壳。「剖面」可以拖动剖切位置。在「打开本地工程」选「四层 MCU 示例」，点击「检查板壳尺寸」。切换到「3D 装配」，在「导入 STEP · 对齐」中选择本地器件库或嘉立创整板 OBJ。实际限高仍需复核。
 3. 在「打开本地工程」选择「布线与移件示例」，按 Shift 选中左侧两个 GND 焊盘，点击「AI 布线」并发送。核对走线路径后点击「确认写入副本并检查 DRC」。从输出卡片打开副本，在嘉立创的「高级 → AI 改板助手 → 打开 AI 改板助手面板」中选择 R1，发送「将 R1 移至 (3, 0.3) mm」，再次确认。连续修改要以刚生成的副本为输入。手绘草图和明确指定「仅预览」的建议不会写入工程。
 4. 打开带外壳和规则的样例，用「试调板边」或输入「右边内缩 0.25 mm」。板边内缩和无网络的非金属化安装孔移动需要装配输入。核对检查状态后下载 ZIP 或在嘉立创中打开副本。跳过真机 DRC 时仍待验证。
 
-[插件与 AI 布线、移件验收](benchmarks/results/electrical-report.md) · [画板联动和三维装配验收](benchmarks/results/studio-report.md) · [原始 DRC 记录](benchmarks/results/live-eda-e2e-latest.json)
+[V1.3 复杂电路与真实 3D 验收](benchmarks/results/v1.3-acceptance.md) · [插件与 AI 布线、移件验收](benchmarks/results/electrical-report.md) · [画板联动和三维装配验收](benchmarks/results/studio-report.md) · [原始 DRC 记录](benchmarks/results/live-eda-e2e-latest.json)
 
 ## 项目简介
 
@@ -39,7 +39,7 @@
 flowchart TD
     User["开发者 / AI 宿主 (Antigravity · Codex · Claude Code · Trae)"] --> Skill["L4 · 标准渐进式披露 Skill (skills/jlc-pcb-fit/SKILL.md)"]
     User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.1.0)"]
-    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.1.0 .eext)"]
+    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.3.0 .eext)"]
 
     Skill --> Agent["L3 · Fit-Agent 编排层 (packages/fit-agent)<br/>Plan-and-Solve · ReAct · Reflection · Constraint Ledger · 多厂商 LLM 客户端"]
     WebUI --> Bridge
@@ -51,7 +51,7 @@ flowchart TD
 ```
 
 ### 安全边界设计（绝不盲改铜箔与走线）
-- **电气修改**支持顶层或底层两个同网贴片焊盘之间的 0.2 mm 走线，以及未锁定、未分组且未接线的贴片器件平移。只改副本，必须通过净距预检、格式检查、原生 DRC 和原生图元回读。每条修改建议只能确认一次，十分钟后失效。工程、图页或绑定选区发生变化时，请重新生成建议。没有外壳输入时不判定装配通过。
+- **电气修改**支持顶层或底层同网焊盘的直连、A* 绕障、最多双过孔桥接、同层差分几何等长和受限的贴片器件带线移动。只改副本，必须通过净距预检、格式检查、原生 DRC 和原生图元回读。每条修改建议只能确认一次，十分钟后失效。工程、图页或绑定选区发生变化时，请重新生成建议。没有外壳输入时不判定装配通过。
 - **自动修复范围**包括非金属化圆孔归位、轴对齐矩形板框内缩，以及固定基准下单条闭合 `POLY` 圆角或多边形板框内缩。修补仅发生在工程副本，必须满足铜距和板边净距。
 - **圆角与多边形**支持折线、内嵌 `ARC` / `CARC` 和带圆角半径的 `R`，修补后输出闭合折线。请选择 `baseline_center`、`datum_points` 或 `raw_origin`。基准随板框漂移、裁剪结果分裂、含孔洞或退化时转人工 ECO。
 - **三重确定性门禁（任一失败自动原子回滚并核验 SHA-256 与修改前字节完全一致）**：
@@ -86,7 +86,7 @@ npm test
 - **入口 C · 嘉立创 EDA 专业版扩展**（请先启动本地画板服务）
   ```powershell
   npm run ext:build
-  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.1.0.eext
+  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.3.0.eext
   # 菜单进入 AI 改板助手 → 打开 AI 改板助手面板
   ```
 

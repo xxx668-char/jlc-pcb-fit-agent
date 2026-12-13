@@ -11,6 +11,7 @@ import {
   toPcb,
   toScene,
   transformScene,
+  trackLegs,
 } from './studio-geometry.js';
 
 const $ = (id) => document.getElementById(id);
@@ -491,10 +492,9 @@ export function createStudio({
             dot(c.target, 10 * px, '#54efb0', 2 * px);
       } else if (c.type === 'via') html += dot(c.target, 0.225, '#fad971', 0.15);
       else if (c.type === 'track') {
-        if (visible(c.layer)) html += plotLine(c.viaIndex?c.points.slice(0,c.viaIndex+1):c.points, color(c.layer), c.widthMm??0.2);
-        if(c.viaIndex){
-          if(visible(c.endLayer))html+=plotLine(c.points.slice(c.viaIndex),color(c.endLayer),c.widthMm);
-          html+=dot(c.points[c.viaIndex],0.25,'#fad971',0.2);
+        for (const leg of trackLegs(c)) {
+          if (visible(leg.layerId)) html += plotLine(leg.points, color(leg.layerId), leg.widthMm);
+          if (leg.via) html += dot(leg.via, 0.25, '#fad971', 0.2);
         }
       } else {
         const fill = c.type === 'fill' ? color(c.layer) + '66' : c.type === 'keepout' ? '#ff395244' : 'none';
@@ -711,6 +711,9 @@ export function createStudio({
       assembly ??= createAssembly($);
       await assembly.update({owner:state.payload,
         scene: current(),
+        source: {newProjectDir:state.activeContext.newProjectDir,
+          newPcbMember:state.activeContext.newPcbMember || state.payload?.ledger?.inputs?.newPcbMember,
+          expectedSha256:active()?.result?.candidate?.source_sha256 || sourceHash()},
         plot: getPlot(),
         result: active()?.result,
         stlPath: state.activeContext.stlPath,

@@ -1364,7 +1364,13 @@ document.querySelectorAll('[data-custom-preset]').forEach((btn) => {
     if(!root)return showToast('本地服务尚未就绪');
     const key = btn.dataset.customPreset;
     $('customRulesJson').value = '';
-    if(key==='electrical'){
+    if(key==='complex'){
+      const project=root+'/benchmarks/complex-mcu';
+      $('customNewPath').value=$('customOldPath').value=project;
+      $('customPcbMember').value='';
+      $('customStlPath').value=project+'/housing.stl';
+      $('customRulesPath').value=project+'/rules.json';
+    } else if(key==='electrical'){
       $('customNewPath').value=root+'/benchmarks/electrical';
       for(const field of ['customOldPath','customStlPath','customRulesPath','customPcbMember'])$(field).value='';
     } else if (key === 'revb' || key === 'reva') {

@@ -4,6 +4,8 @@ import { bindCanvas, shellPositions, gestureRequest, explicitEdit, componentRequ
 import {lookup,catalog,categories} from '../../fit-agent/src/diagnostics.js';
 import {productionZip} from './production.js';
 import {quoteFromLcsc,reviewBoard} from '../../fit-agent/src/ecosystem/production.js';
+import { lookupModel } from './model-library.js';
+import { native3d } from './native-3d.js';
 import {stepMesh} from './step.js';
 import {planCopper} from '../../core-geometry/src/route-plans.js';
 import {pendingEdits} from './electrical.js';
@@ -1074,6 +1076,24 @@ export function createDashboardServer({
         return sendJson(res, 200, data);
       }
 
+      if(req.method==='GET' && url.pathname==='/api/studio/3d-library'){
+        const item=await lookupModel(Object.fromEntries(url.searchParams));
+        if(!item)return sendJson(res,404,{ok:false,error:'本地未匹配模型'});
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store',
+          'X-Model-Format':item.format,'X-Model-Key':item.matchedBy});
+        return res.end(item.mesh);
+      }
+      if(req.method==='POST' && url.pathname==='/api/studio/native-3d'){
+        const body=await readRequestBody(req);
+        const dir=await tempRun('native-3d-');
+        try{
+          const item=await native3d(body,dir,createEdaCliClient({tempDir:dir,isolatedProjectRoot:dir}));
+          res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store',
+            'X-PCB-SHA256':item.sha256,'X-Export-Bytes':item.bytes,'X-Cache':item.cached?'hit':'miss'});
+          return res.end(item.mesh);
+        }catch(e){return sendJson(res,422,{ok:false,error:e.message});}
+        finally{await rm(dir,{recursive:true,force:true,maxRetries:4});}
+      }
       if(req.method==='POST'&&url.pathname==='/api/studio/step'){
         const mesh=await stepMesh(req);
         res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store'});

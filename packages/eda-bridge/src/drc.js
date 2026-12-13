@@ -11,6 +11,19 @@ function stableJson(value) {
   });
 }
 
+// Pro renumbers errN across checks. Preserve raw evidence and all identity fields,
+// including coordinates and object IDs. Never strip an index-only diagnostic.
+function violationIdentity(node) {
+  if (!node?.objs?.length || !node.errorType || !/^err\d+$/.test(node.globalIndex)) return node;
+  const {globalIndex, ...detail}=node;
+  if (node.explanation?.errData?.globalIndex===globalIndex) {
+    const errData={...node.explanation.errData};
+    delete errData.globalIndex;
+    detail.explanation={...node.explanation,errData};
+  }
+  return detail;
+}
+
 function groupName(node) {
   if (typeof node === 'string') return node;
   return node?.category ?? node?.name ?? node?.label ?? node?.title ?? node?.type ?? node?.key ?? null;
@@ -35,7 +48,7 @@ export function countDrcViolations(drcDetails) {
       return;
     }
     items.push(node);
-    signatures.push(stableJson([ancestors, node]));
+    signatures.push(stableJson([ancestors, violationIdentity(node)]));
   }
 
   const categories = drcDetails.map((node) => {
@@ -165,6 +178,14 @@ const readActualEdit = `
     }));
     return {lines,vias};
   }
+  if(__CLI__.args.hasPoly){
+    for(const p of await eda.pcb_PrimitivePolyline.getAll()){
+      if(!ids.includes(p.getState_PrimitiveId()))continue;
+      const path=p.getState_Polygon().getSource().flat(2);
+      lines.push({type:'POLY',id:p.getState_PrimitiveId(),net:p.getState_Net(),layer:p.getState_Layer(),
+        width:p.getState_LineWidth(),xy:path.filter(v=>v!=='L')});
+    }
+  }
   const parts=await eda.pcb_PrimitiveComponent.getAll();
   const part=parts.find(p=>p.getState_PrimitiveId()===componentId);
   if(!part)throw Error('Missing component');
@@ -186,9 +207,10 @@ export function verifyElectricalReadback(patch,actual){
   }
   const checkItems=(wanted,got,check)=>wanted.length===(got?.length??0)&&wanted.every(p=>{
     const q=got.find(x=>p.id===x.id);
-    return q&&q.net===p.net&&matches(q.xy,p.xy,0.00001)&&check(p,q);
+    // getState_Polygon uses 1e-4 mil resolution, including open POLY paths.
+    return q&&q.net===p.net&&matches(q.xy,p.xy,p.type==='POLY'?0.000051:0.00001)&&check(p,q);
   });
-  if(!checkItems(patch.lines,actual?.lines,(p,q)=>q.layer===p.layer&&Math.abs(q.width*0.0254-p.widthMm)<0.00001)||
+  if(!checkItems(patch.lines,actual?.lines,(p,q)=>q.type===p.type&&q.layer===p.layer&&Math.abs(q.width*0.0254-p.widthMm)<0.00001)||
      !checkItems(patch.vias??[],actual?.vias,(p,q)=>matches([q.hole,q.diameter],[p.hole,p.diameter],0.050001)))
     throw Error('嘉立创实际导线、过孔、层、网络或线宽与建议不一致');
   if(patch.kind!=='move')return {verified:true,lines:actual.lines,vias:actual.vias};
@@ -206,6 +228,8 @@ export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbU
   fallbackToVisible = false, timeoutMs = 45000, mountTimeoutMs } = {}) {
   if (headless !== true || fallbackToVisible) throw Error('原生 DRC 只允许后台会话');
   const opened = await client.openProject(projectEprj3Path, { headless, fallbackToVisible, mountTimeoutMs });
+  if ((opened.origin != null && opened.origin !== 'cli') || opened.headless === false)
+    throw Error('拒绝操作非后台 CLI 会话');
   try {
     const selected = pcbUuid !== undefined ? opened.pcbs.filter((pcb) => pcb.uuid === pcbUuid)
       : pcbName !== undefined ? opened.pcbs.filter((pcb) => pcb.name === pcbName || pcb.title === pcbName)
@@ -221,7 +245,7 @@ export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbU
     const snapshot = { passed: result.passed, ...countDrcViolations(result.details), pcb, headless: opened.headless };
     if(expectedPatch) {
       const {kind,recordIds:ids,net,layer,componentId}=expectedPatch;
-      const actual=await client.invoke(opened.sessionId,readActualEdit,{timeoutMs,args:{pcbUuid:pcb.uuid,kind,ids,net,layer,componentId}});
+      const actual=await client.invoke(opened.sessionId,readActualEdit,{timeoutMs,args:{pcbUuid:pcb.uuid,kind,ids,net,layer,componentId,hasPoly:expectedPatch.lines?.some(l=>l.type==="POLY")}});
       snapshot.nativeReadback=verifyElectricalReadback(expectedPatch,actual);
     }
     return snapshot;

@@ -19,22 +19,22 @@ export function readPatchDocument(source) {
       if (header.type === 'DOCHEAD') {
         const { docType, uuid } = JSON.parse(payload);
         current = undefined;
-        if (docType !== 'PCB' && docType !== 'FOOTPRINT') continue;
+        if (docType !== 'PCB' && docType !== 'FOOTPRINT' && docType !== 'DEVICE') continue;
         if (typeof uuid !== 'string' || !uuid) throw new Error('DOCHEAD 缺少文档编号');
         const key = JSON.stringify([docType, uuid]);
         if (!documents.has(key)) documents.set(key, { docType, uuid, records: new Map() });
-        current = documents.get(key).records;
-      } else if (current) {
+        current = documents.get(key);
+      } else if (current && (current.docType !== 'DEVICE' || header.type === 'META')) {
         const { type, id } = header;
         const ticket = Number(header.ticket ?? 0);
         const client = String(header.client ?? '');
         if (typeof type !== 'string' || !type || id == null || !Number.isFinite(ticket)) throw new Error('无效的记录类型、编号或 ticket');
         const key = JSON.stringify([type, id]);
-        const previous = current.get(key);
+        const previous = current.records.get(key);
         if (!previous || ticket > previous.ticket || (ticket === previous.ticket && client >= previous.client)) {
           const data = payload.trim() ? JSON.parse(payload) : null;
           if (data !== null && (typeof data !== 'object' || Array.isArray(data))) throw new Error('记录载荷必须为对象或 null');
-          current.set(key, { type, id, ticket, client, data, index, start, end, payload });
+          current.records.set(key, { type, id, ticket, client, data, index, start, end, payload });
         }
       }
     } catch (error) {
@@ -47,7 +47,9 @@ export function readPatchDocument(source) {
   }));
   const boards = active.filter(({ docType }) => docType === 'PCB');
   if (boards.length !== 1) throw new Error('安全修补需要恰好一个 PCB 文档');
-  return { board: boards[0], footprints: new Map(active.filter(({ docType }) => docType === 'FOOTPRINT')
+  const devices = new Map(active.filter(d => d.docType === 'DEVICE')
+    .map(d => [d.uuid, d.entries.find(e => e.type === 'META')?.data]));
+  return { board: boards[0], devices, footprints: new Map(active.filter(({ docType }) => docType === 'FOOTPRINT')
     .map((doc) => [doc.uuid, doc.entries])), lines };
 }
 

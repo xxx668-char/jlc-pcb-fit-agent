@@ -1,4 +1,4 @@
-# V1.2 工作流
+# V1.3 工作流
 
 ## 启动与排查
 
@@ -22,9 +22,19 @@
 
 ## 使用边界
 
-打开本机工作台后导入本地工程。按 Shift 多选焊盘，打开“布线与铜区”。建议可切换对比，只有确认后才写隔离副本。最多比较四种已通过预检的路线，限时搜索，支持两面间单个 0.7/0.3 mm 通孔。电源线宽预设须按电流另行核对。平行等长仅支持几何匹配的四个焊盘，不计算阻抗。铜区是同网矩形实心填充。带线移动仅支持线段端点直接连接到可识别的同网贴片焊盘。无法识别的铜箔或锁网需人工处理。
+打开本机工作台后导入本地工程。按 Shift 多选焊盘，打开“布线与铜区”。建议可切换对比，只有确认后才写隔离副本。最多比较四种已通过预检的路线。先尝试直连和折线，再用八方向网格 A* 搜索。顶底两面可用最多两个 0.7/0.3 mm 通孔。内层铜箔参与通孔检查，内电层不作为信号走线层。网格默认 0.25 mm，大板自适应加粗，受 1.8 秒候选预算和 34 点上限约束。复杂封装、铜区和板框保守估算。超时、禁布和未知铜箔均可能导致没有可用路线。线宽默认 0.2 mm，铜距至少 0.20 mm，板边至少 0.30 mm，电源线宽须按电流核对。
 
-进入装配页，点击“导入 STEP · 对齐”。可以分别导入已定位的器件和壳体。通过安装柱或连接器中心匹配 XY，单点平移不解算旋转。板体与器件 STEP 检查三角面相交，无法排除包含、模型缺失或公差。切换工程后清除临时装配数据。几何放行仍需原有 STL 和规则检查。
+- 同网端点可选贴片或可验证的金属化通孔。非金属化安装孔不可布线。铜区仍为同网贴片焊盘的矩形实心填充。
+- 平行等长模式选择两个网络各两个焊盘。优先尝试 45° 引出和 0.25 mm 边缘间隙的平行段，空间受限时尝试按焊盘原始间距平行布线。两线差值超过 0.05 mm 时尝试在短线直段补偿，最终上限 0.1 mm。结果只比较几何中心线长度，不能保证阻抗、时延或全程耦合。
+- 同网直线 LINE 或直线折线 POLY 的唯一端点须在贴片焊盘中心才能随动。锁网、弧线、闭环和无法确认的连接须人工复核。确认时重新解析副本并检查所有线段和过孔。原生 DRC 逐项比较，保留对象、位置和重复次数，忽略有对象 ID 的错误在检查间自动改变的 errN 序号。
+
+### 装配与本地模型
+
+在「打开本地工程」选择「四层 MCU 示例」并点「检查板壳尺寸」。进入「3D 装配 → 导入 STEP · 对齐」。默认按器件变换、标题和标称值依次估算。缺少高度时使用面板估高。壳体 STEP 与已定位的器件 STEP 可一起提交，转换队列先入先出，同时最多两项。双孔对齐把壳体坐标绕 Z 轴旋转后平移到 PCB，孔距不符时对齐中点并显示孔距残差，不缩放。装配预览按 mm 处理。
+
+- 本地库使用 [manifest.json](../assets/3d-models/manifest.json) 的 version 1 结构。把 example 所示记录放入 models 数组，file 使用相对路径和斜杠。仓库不打包第三方网格。可在启动服务前设置 JLC_3D_LIBRARY_DIR，指向只读 OBJ、STEP 或 STP 库，支持同结构索引和根目录按文件名匹配。优先级为模型 UUID、商城编号、模型标题、封装名。单文件最大 24 MiB，网格上限 100 万面。链接、路径穿越和非法扩展名会被拒绝。
+- 原生整板选项要求已保存的工程目录和匹配的 PCB 哈希。后台在独立副本导出 OBJ，支持嘉立创返回的 ZIP。启用自动生成模型，不能由导出成功推断每个器件都命中官方实物模型。界面采用半透明叠加，忽略 MTL 和外部纹理。按 PCB SHA-256 在进程内缓存最近两次成功结果。模型库变化后可重启服务刷新。
+- GET /api/studio/3d-library 接受 modelUuid、lcscPart、modelTitle、footprint 查询参数。POST /api/studio/native-3d 接受 newProjectDir、可选 newPcbMember 和 expectedSha256。两者成功时返回 Float32 三角形顶点流，每面九个数。模型缺失、尺寸误差和实体包含仍可能漏检。装配几何放行使用原 STL 与规则检查。
 
 修好副本的卡片展开“生产文件与物料核对”。导入报价 JSON 数组，例如 `[{"code":"C123","price":0.2,"stock":120,"currency":"CNY","heightMm":1.2,"package":"0603","equivalentGroup":"manual-A"}]`。示例数字仅供测试。替代料需相同人工分组与封装且库存足够，须人工复核。可显式查询[立创商城官方单料号签名地址](https://www.lcsc.com/docs/openapi/index.html)，仅发送该地址，不发送 PCB。不自动下单。本地预警阈值并非工厂承诺。签名或返回字段缺失时用已核对的清单。生产包从独立工程重新检查并调用嘉立创原生导出，仍需核对工艺、装配方向与清单。
 
@@ -45,4 +55,4 @@
 
 单独运行 `node --test benchmarks/live-exit.mjs` 检查真实后台会话退出清理。三次各用一个独立副本，分别触发子进程退出、在子进程内模拟 Node 的 SIGINT 和 SIGTERM 事件。只比较退出前后的活动会话，保留关闭历史。不要与其他原生套件同时执行。
 
-依次运行 npm run ext:build、npm test、npm run test:ui、npm run test:studio。真机验收执行 npm run test:live-eda -- --live-drc --out tmp/drc-new.json 和相关 test:live-*、test:release-*。选择未占用的报告文件名。不要并发操作嘉立创。Windows 本地具备嘉立创 CLI、Chrome、npm 依赖与 tmp/local-model 模型时，node scripts/check-release.mjs 会创建独立阶段快照并执行完整序列。查看 tmp/stage-*/report.json 和各套件日志。结果需注明历史 DRC、跳过项与是否实际安装新版插件。test:live-quiet 需要活跃用户工程和可读的前台句柄，跳过时不得声称已验证用户窗口未受影响。
+依次运行 npm run ext:build、npm test、npm run test:complex、npm run test:ui、npm run test:studio、node scripts/diagnose.mjs。test:complex 在已安装 CLI 时会串行运行原生门禁和整板导出。另用 node --test benchmarks/complex-assembly-e2e.mjs 验证浏览器装配，设置 JLC_TEST_NATIVE_3D=1 可从页面实际导出和复用缓存。真机验收执行 npm run test:live-eda -- --live-drc --out tmp/drc-new.json 和相关 test:live-*、test:release-*。选择未占用的报告文件名。不要并发操作嘉立创。Windows 本地具备嘉立创 CLI、Chrome、npm 依赖与 tmp/local-model 模型时，node scripts/check-release.mjs 会创建独立阶段快照并执行完整序列。查看 tmp/stage-*/report.json 和各套件日志。结果需注明历史 DRC、跳过项与是否实际安装新版插件。test:live-quiet 需要活跃用户工程和可读的前台句柄，跳过时不得声称已验证用户窗口未受影响。

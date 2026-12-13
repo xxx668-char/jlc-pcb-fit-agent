@@ -1,0 +1,5 @@
+# Keep the acceptance board byte-identical across Windows and Linux checkouts.
+benchmarks/complex-mcu/pcb/*.epcb2 text eol=lf
+benchmarks/complex-mcu/*.eprj3 text eol=lf
+benchmarks/complex-mcu/*.json text eol=lf
+benchmarks/complex-mcu/*.stl binary

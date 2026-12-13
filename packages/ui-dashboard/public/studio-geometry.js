@@ -227,3 +227,15 @@ export function routeWarnings(points, scene, layer, net, width, keepouts = []) {
   }
   return [...warnings];
 }
+
+// Share layer transitions between the flat and assembly previews.
+export function trackLegs(command) {
+  const indices=command.viaIndices??(command.viaIndex?[command.viaIndex]:[]);
+  let from=0;
+  return [...indices,command.points.length-1].map((to,i)=>{
+    const points=command.points.slice(from,to+1);
+    from=to;
+    return {points,layerId:i%2?3-command.layer:command.layer,widthMm:command.widthMm??0.2,
+      via:i<indices.length?command.points[to]:null};
+  });
+}

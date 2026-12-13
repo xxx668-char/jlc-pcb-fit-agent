@@ -209,8 +209,18 @@ export function reviewDfmScene(board, scene, attrs, profile = {}) {
       }
       drill.add(d,p);
       if (p.widthMm > 0 && p.heightMm > 0) {
-        const margin = Math.min((p.widthMm-p.holeWidthMm)/2-Math.abs(p.offsetX),
-          (p.heightMm-p.holeHeightMm)/2-Math.abs(p.offsetY));
+        // Slot axes rotate relative to the pad, independently of board/component rotation.
+        const angle = (p.holeRotationDeg ?? 0) * Math.PI / 180;
+        let w=p.holeWidthMm, h=p.holeHeightMm;
+        if (slotted && Number.isFinite(angle)) {
+          const dx=Math.abs(Math.cos(angle)), dy=Math.abs(Math.sin(angle));
+          [w,h]=[w*dx+h*dy,h*dx+w*dy];
+        } else if (slotted) {
+          missing.add(p.id);
+          w=h=Math.max(w,h);
+        }
+        const margin = Math.min((p.widthMm-w)/2-Math.abs(p.offsetX),
+          (p.heightMm-h)/2-Math.abs(p.offsetY));
         ring.add(margin,p);
         processRing.add(margin,p);
       }
@@ -255,7 +265,7 @@ export function reviewDfmScene(board, scene, attrs, profile = {}) {
   }
   for (const c of scene.components) {
     const a = attrs.get(c.id), ref = c.designator || c.id;
-    if (!supplierCode(a)) noCode.push(ref);
+    if (!c.lcscPart && !supplierCode(a)) noCode.push(ref);
     const fp = [c.footprint, a?.get('Package'), a?.get('封装'), c.modelName].filter(Boolean).join(' ');
     const pins = componentPads.get(c.id) ?? [];
     const smd = pins.filter(p => p.holeMm === 0 && [1,2].includes(p.layerId));

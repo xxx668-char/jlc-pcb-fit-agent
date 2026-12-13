@@ -324,7 +324,7 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
   if(data.sketch){
     const measure=append(card,'div','','measurement');
     function describe(s){
-      const text=r=>[r.net,r.viaIndex?'跨层 · 通孔 0.7/0.3 mm':r.layer===1?'顶层':'底层',r.type==='fill'?'实心铜区':(r.widthMm??0.2)+' mm',r.padIds.join(' → '),r.points.map(p=>'('+p.join(', ')+')').join(' → ')+' mm'].join(' · ');
+      const text=r=>[r.net,r.viaIndices?.length||r.viaIndex?'跨层 · '+(r.viaIndices?.length||1)+' 个通孔 0.7/0.3 mm':r.layer===1?'顶层':'底层',r.type==='fill'?'实心铜区':(r.widthMm??0.2)+' mm',r.padIds.join(' → '),r.points.map(p=>'('+p.join(', ')+')').join(' → ')+' mm'].join(' · ');
       measure.textContent=s.type==='move'?s.designator+' → PCB ('+s.target.join(', ')+') mm'+(s.follow?' · 含相连导线检查':''):(s.routes??[s]).map(text).join(' / ');
     }
     describe(data.sketch);

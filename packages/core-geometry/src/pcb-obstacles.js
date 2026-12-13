@@ -213,11 +213,11 @@ export function collectObstacles({ board, footprints }, excludePadId) {
   const obstacles = [], unknownCopperPrimitives = [], holes = [];
   const footprintRefs = new Map(board.entries.filter(({ type, data }) => type === 'ATTR' && data.key === 'Footprint')
     .map(({ data }) => [data.parentId, data.value]));
-  const footprintRadii = new Map();
+  const footprintRadii = new Map(), through = new Set();
 
   for (const record of board.entries) {
     const { id, type, data } = record;
-    let center, radius, core;
+    let center, radius, core, spansLayers=false;
     try {
       if (isBoardPath(record)) {
         if (data.layerId != null && data.layerId !== 11) throw new Error('板框与图层标识冲突');
@@ -235,7 +235,12 @@ export function collectObstacles({ board, footprints }, excludePadId) {
       } else if (type === 'COMPONENT') {
         center = xyMm(data.x, data.y);
         const ref = footprintRefs.get(id) ?? data.footprintUuid ?? data.footprintId ?? data.footprint ?? data.attrs?.Footprint;
-        if (!footprintRadii.has(ref)) footprintRadii.set(ref, componentRadius(footprints.get(ref)));
+        if (!footprintRadii.has(ref)) {
+          const entries=footprints.get(ref);
+          footprintRadii.set(ref, componentRadius(entries));
+          if(entries?.some(r=>r.type==='VIA'||r.type==='PAD'&&(r.data.hole||r.data.layerId===12)))through.add(ref);
+        }
+        if(through.has(ref)) spansLayers=true;
         radius = footprintRadii.get(ref);
       } else if ((strokes.has(type) || regions.has(type) || copperTypes.has(type)) && !Number.isInteger(data.layerId)) {
         throw new Error('图元缺少有效层编号');
@@ -258,6 +263,7 @@ export function collectObstacles({ board, footprints }, excludePadId) {
       const envelope = core.getEnvelopeInternal();
       center ??= [(envelope.getMinX() + envelope.getMaxX()) / 2, (envelope.getMinY() + envelope.getMaxY()) / 2];
       obstacles.push({ ...describe(record, center), geometry, core, radius,
+        ...(spansLayers ? {layerId:12} : {}),
         ...(type === 'PAD' ? { plated: data.plated ?? false } : {}), ...(corner ? { corner } : {}) });
     } catch (error) {
       unknownCopperPrimitives.push({ ...describe(record, center), distance_mm: null, reason: error.message });

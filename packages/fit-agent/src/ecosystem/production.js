@@ -20,7 +20,7 @@ export function reviewBoard(text, { catalog = [], quantity = 1, heightLimit, pro
   const attrs = boardAttributes(board);
   for (const p of scene.components) {
     const a = attrs.get(p.id);
-    const code = supplierCode(a);
+    const code = p.lcscPart || supplierCode(a);
     const footprint = a?.get('Footprint') ?? null;
     const value = a?.get('Value') ?? a?.get('Name') ?? null;
     const ref = p.designator || p.id;
