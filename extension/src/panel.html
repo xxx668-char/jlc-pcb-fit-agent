@@ -7,18 +7,18 @@
   <!-- BUILD_STYLE -->
 </head>
 <body>
-  <div class="ext-shell">
+  <div class="ext-shell" data-testid="ext-shell" data-ready="loading" data-busy="true" data-view="copilot" data-scenario="" data-board-sha="">
     <header class="ext-header">
       <div class="ext-brand">
         <span class="ext-logo">AI</span>
         <div>
-          <div class="ext-title">AI 改板助手 <span class="ver-tag">v1.3</span></div>
+          <div class="ext-title">AI 改板助手 <span class="ver-tag">v1.4</span></div>
           <div class="ext-sub">嘉立创 EDA 专业版</div>
         </div>
       </div>
       <div class="mode-switch" role="tablist">
-        <button class="mode-btn active" data-mode="copilot" type="button">对话改板</button>
-        <button class="mode-btn" data-mode="offline" type="button">本地检查与孔位设置</button>
+        <button class="mode-btn active" data-mode="copilot" data-testid="mode-copilot" type="button">对话改板</button>
+        <button class="mode-btn" data-mode="offline" data-testid="mode-offline" type="button">本地检查与孔位设置</button>
       </div>
       <div class="ext-actions">
         <button id="btnModelSettings" class="btn btn-ghost">⚙️ 模型设置（DeepSeek / 中转站）</button>
@@ -35,26 +35,26 @@
       <section class="card copilot-left">
         <div class="card-head">
           <h2>当前画布</h2>
-          <button id="btnRefreshCanvas" class="mini-btn" type="button">刷新画布</button>
+          <button id="btnRefreshCanvas" data-testid="btnRefreshCanvas" class="mini-btn" type="button">刷新画布</button>
         </div>
         <div class="copilot-body">
-          <div class="binding"><button id="bindCanvas" type="button" class="mini-btn">绑定当前 PCB</button>
+          <div class="binding"><button id="bindCanvas" data-testid="bindCanvas" type="button" class="mini-btn">绑定当前 PCB</button>
           <button id="releaseCanvas" type="button" class="mini-btn" hidden>解除绑定</button>
-          <span id="liveState" role="status">未绑定 · 使用工程设置中的文件</span></div>
+          <span id="liveState" data-testid="liveState" role="status">未绑定 · 使用工程设置中的文件</span></div>
           <div id="canvasCtxBox" class="ctx-box">正在探测嘉立创 EDA 专业版画布状态...</div>
 
           <details class="server-settings">
-            <summary id="serverStatusText">正在连接本地服务…</summary>
+            <summary id="serverStatusText" data-testid="serverStatusText">正在连接本地服务…</summary>
             <div class="server-row">
               <input id="agentServerUrl" class="input-dark" type="url" aria-label="本地服务地址" value="http://127.0.0.1:4173" />
-              <button id="btnPingServer" class="mini-btn" type="button">连接</button>
+              <button id="btnPingServer" data-testid="btnPingServer" class="mini-btn" type="button">连接</button>
             </div>
           </details>
 
           <details class="field-group" open>
             <summary>查看示例工程</summary>
-            <select id="copilotScenarioSelect" class="select"></select>
-            <button id="btnRunCopilotScenario" class="btn btn-ghost full-btn" type="button">查看示例</button>
+            <select id="copilotScenarioSelect" data-testid="copilotScenarioSelect" class="select"></select>
+            <button id="btnRunCopilotScenario" data-testid="btnRunCopilotScenario" class="btn btn-ghost full-btn" type="button">查看示例</button>
           </details>
 
           <div class="field-group">
@@ -71,9 +71,9 @@
             <button id="routePins" class="mini-btn">AI 布线</button>
             <button id="movePart" class="mini-btn">移动器件</button>
             <button id="pinHole" class="mini-btn">移动选中孔</button></div>
-            <textarea id="copilotTask" class="copilot-textarea" aria-label="给助手发消息" rows="3" placeholder="输入指令，Enter 发送，Shift + Enter 换行">只读分析当前 PCB 和选中图元。</textarea>
+            <textarea id="copilotTask" data-testid="copilotTask" class="copilot-textarea" aria-label="给助手发消息" rows="3" placeholder="输入指令，Enter 发送，Shift + Enter 换行">只读分析当前 PCB 和选中图元。</textarea>
             <label class="check-box"><input id="copilotDrc" type="checkbox" checked />自动修复时检查 DRC</label>
-            <button id="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">发送 ↵</button>
+            <button id="btnRunCopilotAgent" data-testid="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">发送 ↵</button>
             <button id="btnStopAgent" class="btn btn-ghost full-btn hidden" type="button">停止生成</button>
           </div>
         </div>
@@ -83,7 +83,7 @@
         <div class="card-head">
           <div class="head-left">
             <h2>检查结果</h2>
-            <span id="copilotVerdict" class="pill neutral">待执行</span>
+            <span id="copilotVerdict" data-testid="copilotVerdict" class="pill neutral">待执行</span>
           </div>
           <button id="btnCopilotHighlightAll" class="mini-btn accent-mini" type="button" disabled>同步全部高亮框到画布</button>
         </div>
@@ -184,7 +184,7 @@
           </div>
         </div>
         <div class="card-foot">
-          <button id="btnAnalyze" class="btn btn-primary full-btn" type="button">生成板壳验收报告</button>
+          <button id="btnAnalyze" data-testid="btnAnalyze" class="btn btn-primary full-btn" type="button">生成板壳验收报告</button>
         </div>
       </section>
 
@@ -206,7 +206,7 @@
         <div class="cad-box">
           <div id="cadPlaceholder" class="cad-placeholder">选择新旧 PCB 与外壳 STL 后点击「生成板壳验收报告」</div>
           <div id="extDimHud" class="ext-dim-hud hidden"></div>
-          <svg id="extSvg" class="ext-svg" viewBox="-10 -10 20 20"></svg>
+          <svg id="extSvg" data-testid="extSvg" data-ready="false" data-stage="before" data-brightness="" data-layer="" data-prim-count="0" data-conflict-count="0" class="ext-svg" viewBox="-10 -10 20 20"></svg>
           <div class="cad-hud-row">
             <div class="cad-legend">
               <span><i class="dot cavity"></i>外壳内腔</span>

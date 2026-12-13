@@ -1,5 +1,6 @@
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { staleError, sameSelection, recovery } from '../../fit-agent/src/binding.js';
 import { bindCanvas, shellPositions, gestureRequest, explicitEdit, componentRequest } from './studio.js';
 import {lookup,catalog,categories} from '../../fit-agent/src/diagnostics.js';
 import {productionZip} from './production.js';
@@ -1129,8 +1130,10 @@ export function createDashboardServer({
         if (body.binding) {
           const active = await bind(body.binding);
           if (body.expectedSha256 && active.expectedSha256!==body.expectedSha256) {
-            return sendJson(res,409,{ok:false,error:'已保存的版本与画板预览不一致，请刷新'});
+            throw staleError('已保存的版本与画板预览不一致，请刷新');
           }
+          if (body.selectedIds != null && !sameSelection(body.selectedIds, active.selectedIds))
+            throw staleError('选区与当前图页不一致');
           Object.assign(body, active, { binding: active, scenarioId: null });
         }
         if (body.gesture) {
@@ -1205,7 +1208,7 @@ export function createDashboardServer({
           } : undefined;
           const run = await runFitAgent({
             selectedIds: body.selectedIds, expectedSha256: body.expectedSha256, expectedCaseSha256: body.expectedCaseSha256,
-            verifyBinding: body.binding ? () => bind(body.binding) : undefined, onProgress, readOnly, allowSketch,
+            binding: body.binding, verifyBinding: body.binding ? () => bind(body.binding) : undefined, onProgress, readOnly, allowSketch,
             signal: controller.signal,
             task: task || (stlPath ? '请核验新版 PCB 与既有外壳 STL 的装配余量、安装孔与焊盘锁网，并在安全边界内闭环修复或输出人工 ECO。' : '请介绍当前 PCB。'),
             oldPath,
@@ -1219,6 +1222,7 @@ export function createDashboardServer({
             runLiveDrc: Boolean(runLiveDrc || edit),
           });
 
+          if (run.stale) throw staleError(run.reason);
           if (run.modelError && !run.repairResult && !run.latestAnalysis) {
             return sendJson(res, run.modelErrorStatus || 502, { ok: false, error: run.modelError, code: run.modelErrorCode, guidance: run.guidance, finalStatus: run.finalStatus });
           }
@@ -1500,6 +1504,7 @@ export function createDashboardServer({
       const status = error.code === 'ENOENT' ? 404 : error.status;
       sendJson(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500,
         { ok: false, error: error instanceof Error ? error.message : String(error),
+          ...(error.stale ? { status: 'stale', stale: true, rebindRequired: true, recovery } : {}),
           ...(error.name === 'LlmClientError' ? {code:error.code,guidance:lookup(error.code).filter(r=>r.category==='llm')} : {}) });
     }
   });

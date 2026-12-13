@@ -1,5 +1,5 @@
 // Browser-only adapter. Never edit, save or open a source project through the host.
-export function watchCanvas({ host, post, toast, reset, refresh }) {
+export function watchCanvas({ host, post, toast, reset, refresh, track }) {
   const $ = (id) => document.getElementById(id);
   let binding = null,
     selection = [],
@@ -10,8 +10,8 @@ export function watchCanvas({ host, post, toast, reset, refresh }) {
   };
   function invalidate(message) {
     revision++;
-    reset();
     if (binding) binding.stale = true;
+    reset();
     status(message);
   }
   function unbind() {
@@ -45,7 +45,7 @@ export function watchCanvas({ host, post, toast, reset, refresh }) {
       invalidate(error.message);
     }
   }
-  $('bindCanvas').onclick = bind;
+  $('bindCanvas').onclick = () => track(bind);
   $('releaseCanvas').onclick = unbind;
   for (const [id, question] of [
     ['askSelection', '只读解释选中图元、网络与尺寸。'],
@@ -98,6 +98,7 @@ export function watchCanvas({ host, post, toast, reset, refresh }) {
     );
   }
   return {
+    boardSha: () => binding?.stale ? null : binding?.expectedSha256,
     selected:()=>[...selection],bind,
     paths,
     observe(proj, doc, ids = []) {
@@ -114,13 +115,14 @@ export function watchCanvas({ host, post, toast, reset, refresh }) {
     snapshot() {
       if (binding?.stale) throw new Error('板子已变更，请保存并重新绑定');
       if (host && !binding) throw new Error('请先绑定当前 PCB');
-      const at = revision;
+      const at = revision, selectedIds = [...selection];
       const check = () => {
-        if (revision !== at) throw new Error('板子已更改，忽略旧结果');
+        if (revision !== at || selection.length !== selectedIds.length || selection.some(id => !selectedIds.includes(id)))
+          throw new Error('图页或选区已变更，请重读画板、重新绑定并定位选区');
       };
       if (!binding) return { check };
       const { sessionId, projectUuid, pcbUuid, expectedSha256 } = binding;
-      return { binding: { sessionId, projectUuid, pcbUuid, expectedSha256 }, check };
+      return { binding: { sessionId, projectUuid, pcbUuid, expectedSha256, selectedIds }, check };
     },
   };
 }

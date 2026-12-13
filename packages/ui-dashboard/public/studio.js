@@ -42,6 +42,7 @@ export function createStudio({
   point,
   toast,
   commit,
+  syncState,
   download,
 }) {
   const hist = history(),
@@ -681,9 +682,13 @@ export function createStudio({
     const id = { t: 1, b: 2, 1: 15, 2: 16 }[k];
     if (id) activate(id);
   });
+  let loading = false;
   async function switchView(name) {
     const generation = ++token;
     view = name;
+    loading = name !== 'flat';
+    $('assembly').dataset.ready = 'false';
+    syncState();
     const flat = name === 'flat' || name === 'dual';
     $('boardPanes').classList.toggle('dual', name === 'dual');
     for (const id of ['flat', 'dual', 'assembly', 'cut']) $(id + 'Tab').classList.toggle('selected', id === name);
@@ -701,14 +706,13 @@ export function createStudio({
       draw();
       return;
     }
-    $('assembly').dataset.ready = 'false';
     const oldCanvas = $('assembly').querySelector('canvas');
     if (oldCanvas && name !== 'dual') oldCanvas.hidden = true;
     $('assemblyInfo').textContent = '正在读取网格…';
     try {
       const { createAssembly } = await import('./assembly.js');
       if (generation !== token) return;
-      assembly ??= createAssembly($);
+      assembly ??= createAssembly($, syncState);
       await assembly.update({owner:state.payload,
         scene: current(),
         source: {newProjectDir:state.activeContext.newProjectDir,
@@ -725,6 +729,11 @@ export function createStudio({
       if (generation === token) $('assembly').querySelector('canvas').hidden = false;
     } catch (e) {
       if (generation === token) $('assemblyInfo').textContent = '装配视图不可用 · ' + e.message;
+    } finally {
+      if (generation === token) {
+        loading = false;
+        syncState();
+      }
     }
   }
   for (const name of ['flat', 'dual', 'assembly', 'cut']) $(name + 'Tab').onclick = () => switchView(name);
@@ -739,6 +748,9 @@ export function createStudio({
     snapped,
     getPlot,
     showTree,
+    view: () => view,
+    loading: () => loading,
+    selectionCount: () => selected.size,
     ids: () => [...selected].slice(0, 64),
     setSelection: (ids) => select(items.filter((o) => ids.includes(o.id))),
     sync: () => {

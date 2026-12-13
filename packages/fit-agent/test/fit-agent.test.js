@@ -46,7 +46,7 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
   };
   const messages = [{ role: 'user', content: 'inspect' }];
   const tools = createFitToolRegistry(inputs()).listSchemas();
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 13);
   assert.equal(new Set(tools.map((tool) => tool.function.name)).size, tools.length);
   const llm = createLlmClient({
     provider: 'deepseek', model: 'pinned-model', apiKey: 'mock-token', baseUrl: 'https://example.test/compatible/v1/',
@@ -580,4 +580,100 @@ test('evaluation CLI saves selectable runs and merges report JSON files for the 
   const report = await readJson(combined);
   assert.equal(report.schema, 'jlc-pcb-fit-evaluation-comparison/v1');
   assert.deepEqual(report.models.map(({ model }) => model), ['mock-one', 'mock-two']);
+});
+
+test('batch_inspect_pcb pins one board and exactly matches inspection and full DFM diagnosis', async () => {
+  const newProjectDir = path.join(repo, 'benchmarks/complex-mcu');
+  const file = path.join(newProjectDir, pcbMember);
+  const before = sha256(await readFile(file));
+  const registry = createFitToolRegistry({ task: '只读综合巡检', newProjectDir, readOnly: true });
+  const { parameters } = registry.listSchemas().find(t => t.function.name === 'batch_inspect_pcb').function;
+  assert.deepEqual(Object.keys(parameters.properties), ['copper', 'smt']);
+  assert.equal(parameters.additionalProperties, false);
+  const profile = { copper: '2oz', smt: 'standard' };
+  const batch = await registry.execute('batch_inspect_pcb', profile);
+  const single = await registry.execute('diagnose_pcb_issues', profile);
+  assert.equal(batch.sha256, before);
+  assert.deepEqual(batch.board, await registry.execute('inspect_pcb_board'));
+  assert.deepEqual(batch.dfm, single.dfm);
+  assert.equal(batch.dfm.checks.length, 17);
+  assert.deepEqual(batch.diagnosis, single.diagnosis);
+  assert.deepEqual(batch.models3d, { total: 12, resolvedDimensions: 12, nominalEstimates: 6, missingDimensions: 0, missingModels: 0 });
+  for (const arg of [{ write: true }, { file }, { force: true }, { runLiveDrc: false }, { smt: 'free' }])
+    await assert.rejects(registry.execute('batch_inspect_pcb', arg));
+  assert.equal((await registry.execute('gated_repair_outline')).status, 'rejected');
+  assert.equal(sha256(await readFile(file)), before);
+  const client = createMockLlmClient([turn(call('batch_inspect_pcb')), ({ messages }) => {
+    assert.match(messages[0].content, /batch_inspect_pcb/);
+    assert.equal(JSON.parse(messages.at(-1).content).models3d.total, 12);
+    return { content: '巡检完毕' };
+  }]);
+  const run = await runFitAgent({ task: '只读综合巡检', newProjectDir, llmClient: client });
+  assert.equal(run.assistantMessage, '巡检完毕');
+  assert.equal(run.repairResult, null);
+});
+
+test('a changed input invalidates batch and cached focus even after restoring the bytes', async t => {
+  const root = await temp(t);
+  const copy = await createProjectCopy(path.join(fixture, 'RevA'), path.join(root, 'board'));
+  const registry = createFitToolRegistry({ task: '只读', newProjectDir: copy.copyDir });
+  await registry.execute('inspect_pcb_board');
+  const bytes = await readFile(copy.pcbPath);
+  await writeFile(copy.pcbPath, Buffer.concat([bytes, Buffer.from('   ')]));
+  const stale = await registry.execute('batch_inspect_pcb');
+  assert.equal(stale.status, 'stale');
+  assert.ok(stale.stale && stale.rebindRequired);
+  await writeFile(copy.pcbPath, bytes);
+  assert.deepEqual(await registry.execute('focus_pcb_target', { primitiveId: 'e2' }), stale);
+  assert.equal(sha256(await readFile(copy.pcbPath)), copy.beforeSha256);
+});
+
+test('a switched page or mismatched selection stops the batch before any repair or model retry', async () => {
+  for (const change of [{ pcbUuid: 'other' }, { selectedIds: ['changed'] }]) {
+    const binding = { pcbUuid: 'page', selectedIds: [] };
+    let active = binding, calls = 0;
+    const run = await runFitAgent({ ...inputs('RevB'), binding, verifyBinding: async () => active,
+      llmClient: createMockLlmClient([
+        turn(call('analyze_enclosure_fit')),
+        () => {
+          active = { ...binding, ...change };
+          return turn(call('batch_inspect_pcb'), call('gated_repair_outline'));
+        },
+        () => { calls++; return { content: 'pass' }; },
+      ]),
+    });
+    assert.ok(run.stale && run.rebindRequired && !run.ok);
+    assert.match(run.summary, /重读.*重绑.*定位/);
+    assert.equal(run.repairResult, null);
+    assert.equal(calls, 0);
+    assert.equal(run.ledger.trace.some(e => e.tool === 'gated_repair_outline'), false);
+    assert.ok(run.ledger.trace.some(e => e.phase === 'reflect' && e.status === 'stale'));
+  }
+  await assert.rejects(runFitAgent({ ...inputs(), selectedIds: ['missing'], llmClient: createMockLlmClient([]) }),
+    { status: 409, stale: true, rebindRequired: true });
+});
+
+test('a page switch during baseline DRC blocks the pending patch before byte replacement', async t => {
+  const binding = { pcbUuid: '771be2b8be04436a', selectedIds: [] };
+  let active = binding, validations = 0;
+  const run = await runFitAgent({
+    ...inputs(), task: '右边内缩 0.25 mm', binding, workDir: await temp(t),
+    verifyBinding: async () => active,
+    llmClient: createMockLlmClient([
+      turn(call('analyze_enclosure_fit')),
+      turn(call('gated_trim_edge', { edge: 'right', amountMm: 0.25 })),
+    ]),
+    edaClient: {
+      formatValidate() { validations++; return cleanFormat(); },
+      openProject: () => ({ sessionId: 'test', pcbs: [{ uuid: binding.pcbUuid }] }),
+      closeSession() {},
+      invoke() { active = { ...binding, pcbUuid: 'other' }; return { passed: true, details: [] }; },
+    },
+  });
+  assert.ok(run.stale && run.rebindRequired && !run.ok);
+  assert.equal(validations, 1);
+  assert.equal(run.repairResult.status, 'blocked');
+  assert.equal(run.repairResult.committed, false);
+  assert.equal(run.repairResult.rolledBack, false);
+  assert.equal(run.repairResult.beforeSha256, sha256(await readFile(run.repairResult.copyPcbPath)));
 });

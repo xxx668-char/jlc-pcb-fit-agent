@@ -1,3 +1,4 @@
+import { staleError } from '../../fit-agent/src/binding.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +10,7 @@ const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const portable = (name) => name.replaceAll('\\', '/');
 const missing = () => Object.assign(new Error('未找到工程副本或已过期'), { status: 404 });
-const changed = () => Object.assign(new Error('工程副本已变动，无法确认校验结果'), { status: 409 });
+const changed = () => staleError('工程副本已变动，无法确认校验结果');
 
 async function inventory(dir, zip) {
   const files = [];

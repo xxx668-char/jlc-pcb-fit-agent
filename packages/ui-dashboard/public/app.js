@@ -1,4 +1,5 @@
 import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from './assistant-ui.js';
+import {installReadState} from './read-state.js';
 import {versions,changes} from './versions.js';
 import {createStudio} from './studio.js';
 const $ = (id) => document.getElementById(id);
@@ -79,9 +80,9 @@ function selectedSessionId() {
   return sel && !sel.classList.contains('hidden') && sel.value ? sel.value : undefined;
 }
 
-const revisionUI=versions({state,post:postJson,apply:applyPayload,toast:showToast});
+const revisionUI=versions({state,post:(...args)=>page.track(()=>postJson(...args)),apply:applyPayload,toast:showToast});
 $('diffToggle').onclick=()=>{state.diff=!state.diff;$('diffToggle').classList.toggle('selected',state.diff);renderCad(false)};
-const studio=createStudio({state,svg,draw:()=>renderCad(false),active:getActiveAnalysis,scene:getActivePcbScene,
+const studio=createStudio({state,svg, syncState:()=>page.sync(),draw:()=>renderCad(false),active:getActiveAnalysis,scene:getActivePcbScene,
   focus:focusOnPoint,props:()=>{renderSelectedProps();if(state.selectedPrim)activateSubTab('props');},mode:setToolMode,
   point:clientToSvg,toast:showToast,download:downloadFile,
   async commit(gesture,expectedSha256,expectedCaseSha256){
@@ -95,6 +96,18 @@ const studio=createStudio({state,svg,draw:()=>renderCad(false),active:getActiveA
   }
 });
 
+const page = installReadState(document.querySelector('.app-shell'), [svg, $('assembly')], () => ({
+  ready: !!state.payload && !state.loading, busy: state.loading || studio.loading() || $('apply3d').disabled,
+  view: document.querySelector('.nav-tab.active')?.dataset.view,
+  scenarioId: state.activeScenarioId ?? state.activeContext.preset,
+  stage: state.stage, data: state.payload, result: getActiveAnalysis()?.result, scene: getActivePcbScene(),
+  sha: state.activeContext.expectedSha256,
+  activeLayer: Number($('layer').value), layerIds: Array.from($('layer').options, o => Number(o.value)),
+  brightnessMode: $('brightnessMode').value, assemblyMode: studio.view(),
+  solderMaskColor: $('solderMaskColor').value, selectionCount: studio.selectionCount(),
+  edaConnected: state.status?.eda?.connected,
+}));
+
 // Primary view tabs
 document.querySelectorAll('.nav-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -102,7 +115,8 @@ document.querySelectorAll('.nav-tab').forEach((btn) => {
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
     btn.classList.add('active');
     $(`view-${btn.dataset.view}`).classList.add('active');
-    if (btn.dataset.view === 'benchmark') loadEvalResults();
+    page.sync();
+    if (btn.dataset.view === 'benchmark') page.track(loadEvalResults);
   });
 });
 
@@ -410,6 +424,9 @@ function renderCad(resetZoom = false) {
     $('dimHud').classList.add('hidden');
     $('sceneStats').textContent = '未加载 PCB 图元';
     svg.innerHTML = '';
+    state.primIndex.clear();
+    Object.assign(svg.dataset, { ready: 'false', primCount: 0 });
+    page.sync();
     return;
   }
   $('cadEmpty').classList.add('hidden');
@@ -806,6 +823,8 @@ function renderCad(resetZoom = false) {
   svg.innerHTML = out.join('')+(state.diff?changes(state.payload):'');
   studio.render();
   positionCallouts();
+  Object.assign(svg.dataset, { ready: 'true', primCount: state.primIndex.size });
+  page.sync();
 }
 
 // Slice strip
@@ -1034,7 +1053,7 @@ function appendAgentCard(data, title) {
     },
     async onCommit(proposalId){
       if(state.payload!==data)throw Error('请对当前画板重新生成建议');
-      const result=await postJson('/api/studio/commit',{proposalId});
+      const result=await page.track(()=>postJson('/api/studio/commit',{proposalId}));
       if(state.payload!==data)throw Error('画板已切换，未覆盖当前视图');
       applyPayload(result,'副本检查');
     },
@@ -1042,6 +1061,7 @@ function appendAgentCard(data, title) {
       const select = $('edaSessionSelect');
       select.add(new Option((name || 'PCB') + ' · 修复副本', sessionId));
       select.value = sessionId;
+      state.status.eda.connected = true;
       select.classList.remove('hidden');
       $('edaPill').className = 'status-pill ok';
       $('edaPillText').textContent = '嘉立创已连接';
@@ -1160,6 +1180,8 @@ function syncContextForScenario(scenarioId) {
 
 let scenarioRun;
 function loadingBoard(loading) {
+  state.loading = loading;
+  page.sync();
   $('btnRunAgent').disabled = loading || !state.payload;
   $('btnOpenCustomModal').disabled = $('btnEditPaths').disabled = loading;
 }
@@ -1260,7 +1282,7 @@ document.querySelectorAll('.prompt-chip').forEach((btn) => {
 const sendMessage = setupComposer({
   input: $('agentTask'), send: $('btnRunAgent'), stop: $('btnStopAgent'), toast: showToast,
   lock: [$('scenarioSelect'), $('btnReadEdaCtx'), $('btnEditPaths'), $('btnOpenCustomModal')],
-  async submit(task, signal) {
+  submit: (task, signal) => page.track(async () => {
     const ctx = state.activeContext;
     if (ctx.stlPath && (!ctx.oldPath || !(ctx.rulesPath || ctx.rulesJson))) {
       throw new Error('请补全旧板与检查规则，或清空外壳路径后只读看板');
@@ -1282,9 +1304,9 @@ const sendMessage = setupComposer({
       signal.throwIfAborted();
       applyPayload(data, state.confirmed?'画板修改':data.modelInfo?.provider === 'mock' ? '内置免配演示' : data.modelInfo?.model);
     } finally { pending.remove(); }
-  },
+  }),
 });
-$('kbOpen').onclick=async()=>{
+$('kbOpen').onclick=()=>page.track(async()=>{
   const target=$('kbResults'),q=$('kbQuery');
   $('kbDialog').showModal();
   const catNames = { assembly: '装配', electrical: '电气', dfm: '制造 DFM', bridge: '嘉立创连接', llm: '模型调用' };
@@ -1327,7 +1349,7 @@ $('kbOpen').onclick=async()=>{
       if(!target.children.length)target.textContent='没有匹配项，请核对最早的报错。';
     };q.oninput();q.focus();
   }catch{target.textContent='本地知识库暂不可用'}
-};
+});
 let wireRequest;
 $('wiringOptions').onclick=()=>{ $('wireSettings').returnValue=''; $('wireSettings').showModal(); };
 $('usePowerWidth').onclick=()=>{ $('wireWidth').value='0.5'; };
@@ -1418,6 +1440,7 @@ async function openCustom(checkFit) {
       const {binding}=await postJson('/api/studio/bind',state.activeContext.binding);
       ctx.binding=binding;
     }
+    if (ctx.newProjectDir === state.status.repoRoot + '/benchmarks/complex-mcu') ctx.preset = 'complex-mcu';
     state.activeContext = ctx;
     $('ctxSummary').textContent = ctx.label;
     $('chatStream').replaceChildren();
@@ -1621,6 +1644,7 @@ async function init() {
       b.type = 'button';
       b.className = 'chip-btn';
       b.dataset.scId = item.id;
+      b.dataset.testid = 'scenario-' + item.id;
       b.textContent = item.label;
       b.addEventListener('click', () => runScenarioById(item.id));
       bar.appendChild(b);

@@ -43,7 +43,8 @@ export async function readInputSnapshot({ oldPath, newProjectDir, newPcbMember, 
 }
 
 export async function inspectEvidence(options, snapshot, repair) {
-  const current = await readInputSnapshot({ ...options, newPcbMember: snapshot.candidate?.member ?? options.newPcbMember });
+  const current = await readInputSnapshot({ ...options, newPcbMember: snapshot.candidate?.member ?? options.newPcbMember })
+    .catch(error => ({ hashes: { candidateSha256: null }, errors: [{ input: 'candidate', error: errorText(error) }] }));
   const errors = [...current.errors];
   let copySha256 = null;
   if (repair?.copyPcbPath) {

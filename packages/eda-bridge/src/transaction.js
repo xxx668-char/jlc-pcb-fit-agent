@@ -144,7 +144,7 @@ export async function executeGatedRepair(options = {}) {
 }
 
 async function repair({
-  baselinePath, candidateProjectDir, candidatePcbMember, stlPath, rules, action, client, workDir = process.cwd(),
+  baselinePath, candidateProjectDir, candidatePcbMember, stlPath, rules, action, client, expectedHashes, verifyBeforeWrite, workDir = process.cwd(),
   runLiveDrc = true, minCopperClearanceMm = 0.3,
   minEdgeClearanceMm = 0.3, extraMarginMm = 0.02,
 } = {}) {
@@ -165,12 +165,22 @@ async function repair({
   if (!runLiveDrc) gates.drc = { skipped: true, passed: true };
   let activeGate = 'geometry';
   let beforeAnalyze, afterAnalyze, patch;
+  function staleInput(reason) {
+    return { ...output, status: 'blocked', stale: true, rebindRequired: true, reason,
+      gates: { ...gates, precheck: { passed: false, reason } }, committed: false, rolledBack: false,
+      afterSha256: beforeSha256, beforeAnalyze };
+  }
 
   try {
     const [baselineBoard, candidate, shell] = await Promise.all([
       pcbOnly ? null : loadBoardFromPath(baselinePath), loadBoardFromPath(manifestPath, { pcbMember }), pcbOnly ? null : loadStlFromPath(stlPath),
     ]);
     if (!pcbOnly) beforeAnalyze = await analyze(baselineBoard, candidate, shell, rules);
+    if (expectedHashes && (expectedHashes.candidateSha256 !== beforeSha256 ||
+        (!pcbOnly && (expectedHashes.baselineSha256 !== baselineBoard.sha256 ||
+          expectedHashes.stlSha256 !== beforeAnalyze.result.case_sha256)))) {
+      return staleInput('排队期间输入版本已变化');
+    }
     const epcb2Text = textDecoder.decode(beforeBytes);
     if (electrical) {
       activeGate = 'precheck';
@@ -208,6 +218,14 @@ async function repair({
         ...output, status: 'blocked', committed: false, rolledBack: false, reason, conflicts: patch.conflicts ?? [],
         afterSha256: beforeSha256, gates: { precheck: { passed: false, reason } }, beforeAnalyze,
       };
+    }
+    // Baseline collection may take seconds. Recheck the live binding before replacing any bytes.
+    if (verifyBeforeWrite) {
+      try { await verifyBeforeWrite(); }
+      catch (error) {
+        if (error.stale) return staleInput(error.reason);
+        throw error;
+      }
     }
     const patchedRecordIds = electrical&&action.type!=='move' ? patch.recordIds : changedRecordIds(epcb2Text, patch.patchedText);
     gates.precheck = { passed: true, patchedRecordIds };

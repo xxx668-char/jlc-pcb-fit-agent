@@ -11,7 +11,7 @@
   <script type="importmap">{"imports":{"three":"/vendor/three.module.js","three-mesh-bvh":"/vendor/bvh.js"}}</script>
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" data-testid="app-shell" data-ready="loading" data-busy="true" data-view="workbench" data-scenario="" data-board-sha="">
     <!-- Top JLCEDA-Style Dark Header -->
     <header class="topbar">
       <div class="brand">
@@ -26,7 +26,7 @@
         </div>
         <div>
           <div class="brand-title">AI 改板助手</div>
-          <div class="brand-sub">嘉立创 EDA 专业版 · v1.3</div>
+          <div class="brand-sub">嘉立创 EDA 专业版 · v1.4</div>
         </div>
       </div>
 
@@ -36,7 +36,7 @@
       </nav>
 
       <div class="topbar-actions">
-        <button id="btnOpenCustomModal" class="btn btn-ghost">打开本地工程</button>
+        <button id="btnOpenCustomModal" data-testid="btnOpenCustomModal" class="btn btn-ghost">打开本地工程</button>
         <button id="btnModelSettings" class="btn btn-ghost">⚙️ 模型设置（DeepSeek / 中转站）</button>
         <div class="eda-cluster">
           <div id="edaPill" class="status-pill neutral" title="嘉立创连接状态">
@@ -44,7 +44,7 @@
             <span id="edaPillText">连接嘉立创…</span>
           </div>
           <select id="edaSessionSelect" class="session-select hidden" title="选择要联动的嘉立创 EDA 窗口会话"></select>
-          <button id="btnReadEdaCtx" class="icon-btn" title="读取当前打开的嘉立创工程与选中图元">读取画布</button>
+          <button id="btnReadEdaCtx" data-testid="btnReadEdaCtx" class="icon-btn" title="读取当前打开的嘉立创工程与选中图元">读取画布</button>
         </div>
         <button id="btnExportHtml" class="btn btn-ghost" disabled>导出 HTML</button>
         <button id="btnExportJson" class="btn btn-primary" disabled>导出 JSON</button>
@@ -56,17 +56,17 @@
       <!-- Left Pane: AI Agent Hardware Copilot & Quick Board Switcher -->
       <aside class="panel copilot-pane">
         <div class="panel-header">
-          <div class="studio-row"><button id="chatTab" class="selected">对话</button><button id="treeTab">对象导航</button><button id="kbOpen">知识库</button></div>
+          <div class="studio-row"><button id="chatTab" class="selected">对话</button><button id="treeTab">对象导航</button><button id="kbOpen" data-testid="kbOpen">知识库</button></div>
           <button type="button" class="link-btn" id="modelName">内置免配演示</button>
         </div>
 
         <!-- Compact Engineering Context & Scenario Switcher -->
         <div class="context-bar">
           <div class="context-row">
-            <select id="scenarioSelect" class="select flex-1" title="选择示例工程"></select>
+            <select id="scenarioSelect" data-testid="scenarioSelect" class="select flex-1" title="选择示例工程"></select>
             <button id="btnEditPaths" class="icon-btn" title="自定义本地 .eprj3 / STL / 规则路径">工程设置</button>
           </div>
-          <div id="quickShowcaseBar" class="quick-pills"></div>
+          <div id="quickShowcaseBar" data-testid="quickShowcaseBar" class="quick-pills"></div>
           <div id="ctxSummary" class="ctx-summary">正在读取工程…</div>
         </div>
 
@@ -87,11 +87,11 @@
             <button type="button" class="prompt-chip" data-prompt="请只检查板框、孔位、铜箔间距与焊盘连接，标出问题位置，不要修改。">查找问题</button>
             <button type="button" class="prompt-chip" data-prompt="请核对外壳与安装孔，在副本上安全修复，遇到铜箔或连接问题请停止并指出位置。">安全修复</button>
           </div>
-          <textarea id="agentTask" class="composer-input" rows="3" aria-label="给助手发消息" placeholder="问问这块板，或输入“将右边内缩 0.5 mm”"></textarea>
+          <textarea id="agentTask" data-testid="agentTask" class="composer-input" rows="3" aria-label="给助手发消息" placeholder="问问这块板，或输入“将右边内缩 0.5 mm”"></textarea>
           <div class="composer-foot">
             <label class="inline-check" title="定向微调始终执行嘉立创 DRC 检查"><input id="agentLiveDrc" type="checkbox" />自动修复时检查 DRC</label>
             <button id="btnStopAgent" type="button" class="btn btn-amber hidden">停止生成</button>
-            <button id="btnRunAgent" type="submit" class="btn btn-primary" title="Enter 发送，Shift + Enter 换行">发送 ↵</button>
+            <button id="btnRunAgent" data-testid="btnRunAgent" type="submit" class="btn btn-primary" title="Enter 发送，Shift + Enter 换行">发送 ↵</button>
           </div>
         </form>
       </aside>
@@ -104,9 +104,9 @@
           <button id="diffToggle" title="新增绿色，删除红色，移动黄色">变化对比</button>
         </div><div class="studio-row studio-tabs">
           <button id="toggleLeft" title="工程与对话 [">◧</button>
-          <button id="flatTab" class="selected">▣　PCB 画板</button>
-          <button id="dualTab">◫　联动</button>
-          <button id="assemblyTab">◈　3D 装配</button><button id="cutTab">◩　剖面</button>
+          <button id="flatTab" data-testid="flatTab" class="selected">▣　PCB 画板</button>
+          <button id="dualTab" data-testid="dualTab">◫　联动</button>
+          <button id="assemblyTab" data-testid="assemblyTab">◈　3D 装配</button><button id="cutTab" data-testid="cutTab">◩　剖面</button>
           <span class="studio-fill"></span><button id="hotkeys">快捷键　?</button>
           <button id="toggleBottom" title="显示或隐藏检查">⬒</button>
           <button id="toggleRight" title="图层与属性 ]">◨</button>
@@ -118,12 +118,12 @@
               <button id="toolRuler" class="tool-btn" title="两点测距尺，点击画布两点测量余量 (M)">测距</button>
               <button id="btnClearRuler" class="tool-btn hidden" title="清除当前测距线">清尺</button>
             </div>
-            <select id="brightnessMode" class="tool-select" aria-label="画布亮度模式" title="切换画布亮度与错误凸显模式">
+            <select id="brightnessMode" data-testid="brightnessMode" class="tool-select" aria-label="画布亮度模式" title="切换画布亮度与错误凸显模式">
               <option value="focus" selected>问题凸显</option>
               <option value="normal">正常亮度</option>
               <option value="bright">高亮全层</option>
             </select>
-            <div id="compareToggle" class="segmented hidden">
+            <div id="compareToggle" data-testid="compareToggle" class="segmented hidden">
               <button class="seg-btn active" data-stage="after">修补后</button>
               <button class="seg-btn" data-stage="before">修补前</button>
             </div>
@@ -164,7 +164,7 @@
           <label>板厚 <input id="thickness" type="number" min="0.1" max="10" step="0.1" value="1.6"> mm</label>
           <label>板中面 Z <input id="boardZ" type="number" min="-10000" max="10000" step="0.1" value="0"> mm</label>
           <label>器件估高 <input id="height" type="number" min="0" max="100" step="0.1" value="2"> mm</label>
-          <label>阻焊 <select id="solderMaskColor" aria-label="阻焊颜色">
+          <label>阻焊 <select id="solderMaskColor" data-testid="solderMaskColor" aria-label="阻焊颜色">
             <option value="green" selected>经典绿油</option>
             <option value="black">哑光黑</option>
             <option value="blue">嘉立创蓝</option>
@@ -173,7 +173,7 @@
             <option value="purple">优雅紫</option>
             <option value="yellow">明黄</option>
           </select></label>
-          <button id="fit3d">导入 STEP · 对齐</button><button id="home3d">复位</button>
+          <button id="fit3d" data-testid="fit3d">导入 STEP · 对齐</button><button id="home3d">复位</button>
         </div>
         <div id="editTools" hidden>
           <div class="studio-row" id="edgeTools">
@@ -188,14 +188,14 @@
         <div id="sliceStrip" class="slice-strip hidden"></div>
 
         <div id="boardPanes">
-        <div id="assembly" hidden><output id="assemblyInfo"></output></div>
+        <div id="assembly" data-testid="assembly" data-ready="false" data-stage="before" data-brightness="" data-layer="" data-prim-count="0" data-conflict-count="0" hidden><output id="assemblyInfo"></output></div>
         <div class="cad-stage-wrap">
           <div id="cadEmpty" class="cad-empty">
             <p>选择左侧实测工程或输入自然语言指令，即可在嘉立创风格多层 PCB 画布中检视走线、焊盘、丝印与 3D 外壳干涉。</p>
           </div>
           <div id="dimHud" class="dim-hud hidden"></div>
           <div id="rulerHud" class="ruler-hud hidden"></div>
-          <svg id="cadSvg" class="cad-svg" viewBox="-10 -10 20 20" preserveAspectRatio="xMidYMid meet"></svg>
+          <svg id="cadSvg" data-testid="cadSvg" data-ready="false" data-stage="before" data-brightness="" data-layer="" data-prim-count="0" data-conflict-count="0" class="cad-svg" viewBox="-10 -10 20 20" preserveAspectRatio="xMidYMid meet"></svg>
           <div class="cad-statusbar">
             <div id="sceneStats" class="scene-stats">未加载 PCB 图元</div>
             <div class="hud-right">
@@ -244,12 +244,12 @@
             <span>图层与元素</span>
             <button id="btnResetLayers" type="button" class="link-btn">全部显示</button>
           </div>
-          <div class="studio-row active-layer"><select id="layer" aria-label="活动层"></select><button id="solo">单层 ⇧S</button><button id="overlap" disabled>叠加对照</button></div>
+          <div class="studio-row active-layer"><select id="layer" data-testid="layer" aria-label="活动层"></select><button id="solo">单层 ⇧S</button><button id="overlap" disabled>叠加对照</button></div>
           <div class="layer-grid">
-            <label class="layer-item"><input type="checkbox" id="layerTop" checked /><span class="swatch l-top"></span>顶层铜箔</label>
-            <label class="layer-item"><input type="checkbox" id="layerBottom" checked /><span class="swatch l-bot"></span>底层铜箔</label>
-            <label class="layer-item inner-toggle"><input type="checkbox" id="layerInner" checked />内电层 (Inner)</label>
-            <div class="inner-legend" id="innerLegend"></div>
+            <label class="layer-item"><input type="checkbox" id="layerTop" data-testid="layerTop" checked /><span class="swatch l-top"></span>顶层铜箔</label>
+            <label class="layer-item"><input type="checkbox" id="layerBottom" data-testid="layerBottom" checked /><span class="swatch l-bot"></span>底层铜箔</label>
+            <label class="layer-item inner-toggle"><input type="checkbox" id="layerInner" data-testid="layerInner" checked />内电层 (Inner)</label>
+            <div class="inner-legend" id="innerLegend" data-testid="innerLegend"></div>
             <label class="layer-item"><input type="checkbox" id="layerPads" checked /><span class="swatch l-pad"></span>焊盘/过孔</label>
             <label class="layer-item"><input type="checkbox" id="layerSilk" checked /><span class="swatch l-silk"></span>丝印/位号</label>
             <label class="layer-item"><input type="checkbox" id="layerOutline" checked /><span class="swatch l-out"></span>板框层</label>
@@ -260,7 +260,7 @@
         </div>
 
         <!-- Compact Verdict Card -->
-        <div id="verdictCard" class="verdict-card neutral">
+        <div id="verdictCard" data-testid="verdictCard" class="verdict-card neutral">
           <div class="verdict-top">
             <span id="verdictLabel" class="verdict-pill">待检查</span>
             <span id="verdictDuration" class="mono-muted">— ms</span>
@@ -348,7 +348,7 @@
   </div>
 
   <!-- Modal: Custom Local Project / Agent Paths -->
-  <div id="customModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="customModal" data-testid="customModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="panel-header">
         <h2>打开本地嘉立创工程（.eprj3 / .epcb2 / STL）</h2>
@@ -359,7 +359,7 @@
           <button type="button" class="chip-btn" data-custom-preset="revb">板框越界示例</button>
           <button type="button" class="chip-btn" data-custom-preset="reva">正常板示例</button>
           <button type="button" class="chip-btn" data-custom-preset="electrical">布线与移件示例</button>
-          <button type="button" class="chip-btn" data-custom-preset="complex">四层 MCU 示例</button>
+          <button type="button" class="chip-btn" data-custom-preset="complex" data-testid="complex-mcu">四层 MCU 示例</button>
           <button type="button" class="chip-btn hidden" id="btnModalPresetCard" data-custom-preset="card">双层板示例</button>
         </div>
         <label>
@@ -392,8 +392,8 @@
         </div>
         <div class="file-tip">只读打开只需填写 PCB 路径，不会调用付费模型。改板请同时填写旧板、外壳和检查规则。</div>
         <div class="modal-actions">
-          <button type="button" id="btnCustomAnalyzeOnly" class="btn btn-ghost">检查板壳尺寸</button>
-          <button type="submit" id="btnCustomApplyAgent" class="btn btn-primary">只读打开 PCB</button>
+          <button type="button" id="btnCustomAnalyzeOnly" data-testid="btnCustomAnalyzeOnly" class="btn btn-ghost">检查板壳尺寸</button>
+          <button type="submit" id="btnCustomApplyAgent" data-testid="btnCustomApplyAgent" class="btn btn-primary">只读打开 PCB</button>
         </div>
       </form>
     </div>
@@ -421,7 +421,7 @@
       <button value="plan" class="btn btn-primary">生成预览</button>
     </form>
   </dialog>
-<dialog id="fitDialog" class="wire-dialog">
+<dialog id="fitDialog" data-testid="fitDialog" class="wire-dialog">
 <form method="dialog"><h3>装配核对 · mm</h3>
 <p>仅在本机计算。模型按原始坐标放置，可导入外壳或已定位的器件。装配预览不改变工程与放行结果。</p>
 <label>器件来源 <select id="modelSource"><option value="param">封装尺寸预览</option><option value="library">本地 OBJ / STEP 库</option><option value="native">嘉立创整板 OBJ</option></select></label>
@@ -438,17 +438,17 @@
 <label>第二目标 <select id="mountB"></select></label>
 <label>第二柱心 X <input id="mountBX" type="number" step="any"></label>
 <label>第二柱心 Y <input id="mountBY" type="number" step="any"></label>
-<button id="alignTwo" type="button" class="btn btn-ghost">计算双孔对齐</button>
+<button id="alignTwo" data-testid="alignTwo" type="button" class="btn btn-ghost">计算双孔对齐</button>
 <label>壳体绕 Z 旋转 ° <input id="shellAngle" type="number" value="0" step="any"></label>
 </details>
-<p id="fitHint"></p><button class="btn btn-ghost">返回</button>
+<p id="fitHint" data-testid="fitHint"></p><button class="btn btn-ghost">返回</button>
 <button id="apply3d" type="button" class="btn btn-primary">应用到预览</button></form></dialog>
-<dialog class="wire-dialog" id="kbDialog">
+<dialog class="wire-dialog" id="kbDialog" data-testid="kbDialog">
     <form method="dialog"><button class="btn btn-ghost" style="float:right">关闭</button></form>
     <h3>排查改板问题</h3>
-    <input id="kbQuery" type="search" placeholder="输入错误关键词，如悬空、净距、401" style="width:100%" aria-label="搜索诊断知识库">
+    <input id="kbQuery" data-testid="kbQuery" type="search" placeholder="输入错误关键词，如悬空、净距、401" style="width:100%" aria-label="搜索诊断知识库">
     <p>只在浏览器中匹配，不会发送给模型。先核对工程版本和实际日志。</p>
-    <div id="kbResults"></div>
+    <div id="kbResults" data-testid="kbResults"></div>
   </dialog>
 </body>
 </html>

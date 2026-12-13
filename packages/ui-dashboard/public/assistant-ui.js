@@ -8,9 +8,14 @@ function write(key, value) {
   catch { return false; }
 }
 
-const activities = { inspect_pcb_board: '读取图元', focus_pcb_target: '定位选区', analyze_enclosure_fit: '核对外壳和孔位',
+const activities = { batch_inspect_pcb: '综合巡检', inspect_pcb_board: '读取图元', focus_pcb_target: '定位选区', analyze_enclosure_fit: '核对外壳和孔位',
   scan_copper_obstacles: '检查铜距', gated_trim_edge: '内缩板边并复验', gated_move_npth_hole: '移动安装孔并复验',
   gated_repair_outline: '复验板框', gated_repair_hole: '复验孔位', build_eco_checklist: '整理待处理问题' };
+function requestError(data, status) {
+  const error = new Error(data.error || '请求失败（' + status + '）');
+  if (data.stale) Object.assign(error, { stale: true, rebindRequired: true });
+  return error;
+}
 async function postJson(url, body, signal, progress) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(progress && { Accept: 'application/x-ndjson' }) },
     body: JSON.stringify(body), signal });
@@ -22,7 +27,7 @@ async function postJson(url, body, signal, progress) {
       for (const line of lines) {
         const event = JSON.parse(line);
         if (event.result) {
-          if (!event.result.ok) throw new Error(event.result.error);
+          if (!event.result.ok) throw requestError(event.result, res.status);
           finalResult = event.result;
         }
         if (event.progress) progress?.((activities[event.progress.tool] || '整理证据') +
@@ -33,7 +38,7 @@ async function postJson(url, body, signal, progress) {
     throw new Error('分析连接中断，未收到最终检查结果');
   }
   const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error(data.error || `请求失败（${res.status}）`);
+  if (!res.ok || !data.ok) throw requestError(data, res.status);
   return data;
 }
 

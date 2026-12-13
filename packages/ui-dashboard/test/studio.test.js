@@ -59,9 +59,10 @@ test('Binding rejects wrong tab, project, duplicate and changed PCB', async () =
     { sessionId: 'x' },
     { projectUuid: 'another' },
     { pcbUuid: 'wrong' },
+    { selectedIds: ['other'] },
     { expectedSha256: hash('different') },
   ]) {
-    await assert.rejects(bindCanvas(client, [session], { ...valid, ...changes }), { status: 409 });
+    await assert.rejects(bindCanvas(client, [session], { ...valid, ...changes }), { status: 409, stale: true, rebindRequired: true });
   }
   await assert.rejects(bindCanvas(client, [session, session], context), { status: 409 });
 });

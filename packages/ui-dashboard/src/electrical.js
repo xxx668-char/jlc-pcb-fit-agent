@@ -1,3 +1,4 @@
+import { staleError, sameSelection as idsMatch } from '../../fit-agent/src/binding.js';
 import { diagnose } from '../../fit-agent/src/diagnostics.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -7,10 +8,8 @@ import { executeGatedRepair } from '../../eda-bridge/src/transaction.js';
 import { extractPcbScene } from './pcb-preview.js';
 
 function requireCurrent(test, message = '画板或工程已变更，请重新生成建议') {
-  if (!test) throw Object.assign(new Error(message), { status: 409 });
+  if (!test) throw staleError(message);
 }
-const idsMatch = (expected, actual) =>
-  expected.length === actual?.length && expected.every((id) => actual.includes(id));
 
 // The confirmation carries only a single-use identifier. Geometry, inputs and target come from the checked proposal.
 export function pendingEdits() {
@@ -76,7 +75,11 @@ export function pendingEdits() {
       candidateProjectDir: paths.newProjectDir,
       candidatePcbMember: paths.newPcbMember,
       stlPath: paths.stlPath,
-      rules: snapshot.rules,
+      rules: snapshot.rules, expectedHashes: hashes,
+      async verifyBeforeWrite() {
+        requireCurrent((await inspectEvidence(paths, snapshot)).sourceUnchanged);
+        await checkWindow();
+      },
       action,
       client,
       workDir,
@@ -84,6 +87,7 @@ export function pendingEdits() {
       headless: true,
       fallbackToVisible: false,
     });
+    requireCurrent(!repair.stale);
     const proof = await inspectEvidence(paths, snapshot, repair);
     requireCurrent(proof.sourceUnchanged);
     const beforeAnalysis = repair.beforeAnalyze ?? null,

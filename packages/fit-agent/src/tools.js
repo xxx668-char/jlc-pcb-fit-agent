@@ -10,16 +10,23 @@ import { createEcosystemRegistry } from './ecosystem/index.js';
 import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle } from './evidence.js';
 import { createConstraintLedger } from './ledger.js';
 
+import { reviewBoard } from './ecosystem/production.js';
+import { checkBinding, recovery, staleError, staleResult } from './binding.js';
 import { checkJlcDfm, calcTraceAmpacity, calcViaAmpacity, calcTransmissionLineLimit, calcSkinDepth } from '../../core-geometry/src/jlc-dfm.js';
 import { diagnoseDetailed } from './diagnostics.js';
 
 const calculators = { trace:calcTraceAmpacity, via:calcViaAmpacity, transmission:calcTransmissionLineLimit, skin:calcSkinDepth };
 const copper = { type:'string', enum:['1oz','2oz'] };
 const positive = { type:'number', exclusiveMinimum:0 };
+const profileFields = { copper, smt:{ type:'string', enum:['economic','standard'] } };
 const toolDefinitions = {
+  batch_inspect_pcb: {
+    description: '一次只读综合巡检。合并读板、完整嘉立创 DFM 预检、问题诊断与 3D 尺寸元数据统计，不改板，不批准生产。',
+    properties: profileFields,
+  },
   diagnose_pcb_issues: {
     description:'只读，诊断当前 PCB 制造、贴片、铜距冲突和上次检查失败的根因，返回安全界限与修复建议。',
-    properties:{ copper, smt:{ type:'string', enum:['economic','standard'] } },
+    properties: profileFields,
   },
   calculate_pcb_engineering: {
     description:'只读工程估算。trace 输入 currentA 或 widthMm，via 输入成品 holeMm，transmission 输入 riseTimeNs，skin 输入 frequencyHz。温升默认 10°C，铜厚 1oz，过孔镀层 20μm。不要猜测输入。',
@@ -89,7 +96,7 @@ function checkArgs(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Tool arguments must be an object');
   const { properties = {} } = toolDefinitions[name];
   const extra = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
-  if ((extra.length && ['diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
+  if ((extra.length && ['batch_inspect_pcb','diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
     throw new Error('Unsupported arguments for ' + name);
   }
   if (name === 'gated_repair_hole' && (typeof args.holeId !== 'string' || !args.holeId.trim())) {
@@ -98,7 +105,7 @@ function checkArgs(name, args) {
   return Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(properties, key)));
 }
 
-const readOnlyTools = new Set(['diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
+const readOnlyTools = new Set(['batch_inspect_pcb', 'diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
 const edgeNames = { left: /左|left/i, right: /右|right/i, top: /上边|上侧|顶|上沿|上方|top/i, bottom: /下边|下侧|底|下沿|下方|bottom/i };
 const readOnlyRequest = /只读|只(?:看|查|扫描|检查|分析|定位)|(?:不要|禁止|勿|别|不允许|无需|不)(?:进行)?(?:修改|改板|移动|修补|修复|内缩|写入)|do not (?:edit|modify|change)|read.only/i;
 const hasExplicitTarget = (text) => (/(缩|裁|切|收|trim|inset)/i.test(text) && /\d\s*(mm|毫米)/i.test(text))
@@ -181,6 +188,41 @@ export function createFitToolRegistry(context) {
   const getInputs = () => (state.inputSnapshot ??= readInputSnapshot(paths));
   const ecosystem = createEcosystemRegistry(context.ecosystemModules, Object.keys(toolDefinitions));
   const boardOnly = !stlPath;
+  const expected = structuredClone({ ...context.binding, selectedIds: context.selectedIds ?? context.binding?.selectedIds });
+  async function verifyCurrent(name) {
+    const cached = !!state.inputSnapshot;
+    const inputs = await getInputs();
+    if (cached && !boardOnly && !inputs.errors.length &&
+        ['analyze_enclosure_fit','batch_inspect_pcb','diagnose_pcb_issues','beforeWrite'].includes(name) &&
+        !(await inspectEvidence(paths, inputs)).sourceUnchanged)
+      throw staleError('分析后输入文件已变化');
+    if ((context.expectedSha256 && context.expectedSha256 !== inputs.hashes.candidateSha256) ||
+        (context.expectedCaseSha256 && context.expectedCaseSha256 !== inputs.hashes.stlSha256))
+      throw staleError('输入版本不匹配');
+    if (expected.expectedSha256 && expected.expectedSha256 !== inputs.hashes.candidateSha256)
+      throw staleError('绑定版本已变化');
+    if (name.startsWith('gated_') && expected.selectedIds?.length && !state.board) await inspect();
+    if (context.binding && !context.verifyBinding) throw staleError('缺少当前图页复核');
+    if (context.verifyBinding) {
+      let active;
+      try { active = await context.verifyBinding(); }
+      catch (error) {
+        if (error.stale) throw error;
+        context.signal?.throwIfAborted();
+        throw staleError('无法复核当前图页或选区');
+      }
+      checkBinding(expected, active);
+      if (active.expectedSha256 && active.expectedSha256 !== inputs.hashes.candidateSha256)
+        throw staleError('图页与当前 PCB 哈希不匹配');
+    }
+  }
+  function bindBoard(text, inventory) {
+    const board = state.board ?? inspectBoard(text, inventory);
+    if (expected.selectedIds?.some(id => !board.items.some(item => item.primitive.id === id)))
+      throw staleError('当前图页找不到选中的图元');
+    state.board = board;
+    return board.summary;
+  }
   const sketch = {
     type:'function', function:{name:'propose_pcb_sketch',
       description:'Draft only. Suggest moving a component by designator to one raw PCB mm point, or a route between two same-net pads with optional bend points. Never writes the PCB.',
@@ -193,7 +235,7 @@ export function createFitToolRegistry(context) {
   async function propose(args) {
     const reject=reason=>({status:'rejected',reason});
     if(state.repairAttempted||state.sketch)return reject('请单独发起一次草图请求');
-    if(!state.board)await inspect();
+    await inspect();
     const find=(kind,predicate)=>state.board.items.filter(x=>x.kind===kind&&predicate(x.primitive)).map(x=>x.primitive);
     const points=args?.points;
     const outline=find('outlines',()=>true).flatMap(o=>o.points);
@@ -238,9 +280,10 @@ export function createFitToolRegistry(context) {
     const { member, sha256 } = inputs.candidate ?? {};
     if (!member && !/\.(epcb2|epru)$/i.test(newProjectDir)) throw new Error('Select a professional PCB project member before scanning');
     const root = /\.eprj3$/i.test(newProjectDir) ? path.dirname(newProjectDir) : newProjectDir;
-    const bytes = await readFile(fixed?.copyPcbPath ?? (member ? path.join(root, member) : newProjectDir));
+    const bytes = await readFile(fixed?.copyPcbPath ?? (member ? path.join(root, member) : newProjectDir))
+      .catch(() => { throw staleError('无法重读已绑定的 PCB'); });
     const actualHash = createHash('sha256').update(bytes).digest('hex');
-    if (actualHash !== (fixed?.afterSha256 ?? sha256)) throw new Error('The selected PCB changed before the copper scan');
+    if (actualHash !== (fixed?.afterSha256 ?? sha256)) throw staleError('已加载的 PCB 文件已变化');
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     const inventory = scanPcbObstacles(text, {
       outlineJoinToleranceMm: inputs.rules?.outline_join_tolerance_mm,
@@ -250,12 +293,11 @@ export function createFitToolRegistry(context) {
 
   async function inspect() {
     const { text, inventory } = await readPcb();
-    state.board = inspectBoard(text, inventory);
-    return state.board.summary;
+    return bindBoard(text, inventory);
   }
 
   async function focus(args) {
-    if (!state.board) await inspect();
+    await inspect();
     const result = focusBoard(state.board, args, state.latestAnalysis);
     state.focusTarget = result.status === 'focused' ? result : null;
     return result;
@@ -313,7 +355,7 @@ export function createFitToolRegistry(context) {
     }
     state.repairAttempted = true;
     const inputs = await getInputs();
-    if (!(await inspectEvidence(paths, inputs)).sourceUnchanged) throw new Error('Original inputs changed after analysis');
+    if (!(await inspectEvidence(paths, inputs)).sourceUnchanged) throw staleError('分析后输入文件已变化');
     let transaction;
     let drcBaselineTotal = null;
     if (netBlocked) {
@@ -326,13 +368,13 @@ export function createFitToolRegistry(context) {
     } else {
       const client = context.edaClient ?? createEdaCliClient();
       context.signal?.throwIfAborted();
-      await context.verifyBinding?.();
       const requireDrc = directed || runLiveDrc;
       const destination = await prepareWorkDir(workDir ?? tmpdir(), paths);
       transaction = await executeGatedRepair({
         client: requireDrc ? edaWithBaseline(client, (count) => { drcBaselineTotal ??= count; }) : client,
         baselinePath: oldPath, candidateProjectDir: newProjectDir, candidatePcbMember: inputs.candidate.member ?? newPcbMember,
-        stlPath, rules: inputs.rules, action, workDir: destination, runLiveDrc: requireDrc, minCopperClearanceMm, minEdgeClearanceMm,
+        headless: true, fallbackToVisible: false, verifyBeforeWrite: () => verifyCurrent('beforeWrite'),
+        stlPath, rules: inputs.rules, expectedHashes: inputs.hashes, action, workDir: destination, runLiveDrc: requireDrc, minCopperClearanceMm, minEdgeClearanceMm,
       });
     }
     state.repairResult = {
@@ -377,18 +419,33 @@ export function createFitToolRegistry(context) {
     return { status: 'exported', evidenceFiles: await writeEvidenceBundle(workDir, paths, run, evidence) };
   }
 
-  async function diagnoseBoard(profile) {
-    const { text, inventory } = await readPcb();
-    const dfm = checkJlcDfm(text, { profile });
+  async function diagnoseBoard(profile, batch = false) {
+    const { text, inventory, actualHash } = await readPcb();
+    const review = batch ? reviewBoard(text, { profile }) : null;
+    const dfm = review?.dfm ?? checkJlcDfm(text, { profile });
     const failed = dfm.checks.filter(c => ['TRACK_GAP','EDGE','PAD_GAP'].includes(c.id) && c.status !== 'pass');
     const conflicts = [...(state.repairResult?.conflicts ?? []), ...inventory.unknownCopperPrimitives,
       ...failed.map(c => ({ ...c, distanceMm:c.valueMm, reason:c.title }))];
     const diagnosis = diagnoseDetailed({ ...state.repairResult, status:state.repairResult?.status ?? 'diagnosed',
       dfm, conflicts, safetyLimits:{minCopperClearanceMm,minEdgeClearanceMm} });
-    return { status:'diagnosed', dfm, diagnosis };
+    if (!batch) return { status:'diagnosed', dfm, diagnosis };
+    const { warnings, minimumTrackMm, minimumHoleMm, items } = review;
+    const board = bindBoard(text, inventory);
+    const parts = state.board.items.filter(item => item.kind === 'components').map(item => item.primitive);
+    const resolved = parts.filter(p => p.sizeMm?.length === 3 && p.sizeMm.every(n => n > 0));
+    return {
+      status: 'inspected', sha256: actualHash, board, dfm, diagnosis,
+      manufacturing: { minimumTrackMm, minimumHoleMm, warnings, bomGroups: items.length },
+      models3d: {
+        total: parts.length, resolvedDimensions: resolved.length, missingDimensions: parts.length - resolved.length,
+        nominalEstimates: resolved.filter(p => p.sizeSource.includes('nominal')).length,
+        missingModels: parts.filter(p => !p.modelUuid && !p.modelTitle).length,
+      },
+    };
   }
 
   const handlers = {
+    batch_inspect_pcb: profile => diagnoseBoard(profile, true),
     diagnose_pcb_issues: diagnoseBoard,
     calculate_pcb_engineering: ({kind,...args}) => {
       if (!Object.hasOwn(calculators,kind)) throw Error('请选择计算类型');
@@ -411,11 +468,33 @@ export function createFitToolRegistry(context) {
       : context.readOnly ? schemas().filter(schema => !schema.function.name.startsWith('gated_'))
       : [...schemas(), ...ecosystem.listSchemas()])]),
     async execute(name, args = {}) {
-      if(context.allowSketch&&name==='propose_pcb_sketch')return structuredClone(await propose(args));
-      if (boardOnly && !readOnlyTools.has(name)) return { status: 'rejected', reason: '无 STL 时仅支持只读看板' };
-      if (ecosystem.has(name)) return ecosystem.execute(name, args);
-      const clean = checkArgs(name, args);
-      return structuredClone(await handlers[name](clean));
+      // Only the runner may finish an evidence report after a stale observation.
+      if (state.stale && !(name === 'export_evidence_bundle' && state.finalRun)) return structuredClone(state.stale);
+      const sketchRequest = context.allowSketch && name === 'propose_pcb_sketch';
+      if (boardOnly && !readOnlyTools.has(name) && !sketchRequest) return { status: 'rejected', reason: '无 STL 时仅支持只读看板' };
+      if (state.writeLocked && (sketchRequest || name.startsWith('gated_') || ecosystem.has(name)))
+        return { status: 'rejected', reason: recovery };
+      if (ecosystem.has(name) && context.readOnly) return { status: 'rejected', reason: '本次请求只读' };
+      const external = ecosystem.has(name);
+      const clean = sketchRequest || external ? args : checkArgs(name, args);
+      try {
+        if (!['export_evidence_bundle','calculate_pcb_engineering','build_eco_checklist'].includes(name)) await verifyCurrent(name);
+        const result = sketchRequest ? await propose(clean) : external ? await ecosystem.execute(name, clean)
+          : await handlers[name](clean);
+        if (result?.stale || result?.status === 'stale') {
+          state.stale = staleResult(result.reason ?? '状态失效');
+          return structuredClone(state.stale);
+        }
+        if (result?.status === 'blocked' || result?.status === 'rolled_back') {
+          state.writeLocked = true;
+          return structuredClone({ ...result, recovery });
+        }
+        return structuredClone(result);
+      } catch (error) {
+        if (!error.stale) throw error;
+        state.stale = staleResult(error.reason);
+        return structuredClone(state.stale);
+      }
     },
   };
 }

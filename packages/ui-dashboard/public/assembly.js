@@ -505,7 +505,7 @@ async function loadModels(mode, current, signal) {
   return { library, note: ' · 本地模型 ' + library.size + ' 件，其他按封装估算' };
 }
 
-export function createAssembly($) {
+export function createAssembly($, syncState = () => {}) {
   const host = $('assembly'),
     info = $('assemblyInfo');
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -575,8 +575,8 @@ export function createAssembly($) {
       '　实物3D与板厚仅为预览，间隙以规则核对为准' +
       contactInfo +
       (nativeData && args.commands.length ? ' · 有草图，暂隐藏原生整板' : modelNote);
-    host.dataset.ready = 'true';
     render();
+    host.dataset.ready = String(args.valid());
   }
   let sourceData,
     override,
@@ -673,6 +673,7 @@ export function createAssembly($) {
     const size = box.getSize(new T.Vector3());
     span = Math.max(size.x / Math.min(1.2, camera.aspect), size.y, size.z, 1) * 1.2;
     adjust();
+    if (args.valid()) host.dataset.mask = maskKey;
   }
   $('clip').oninput = $('opacity').oninput = adjust;
   $('boardZ').onchange = $('thickness').onchange = $('height').onchange = rebuild;
@@ -728,6 +729,7 @@ export function createAssembly($) {
     const current = args;
     try {
       $('apply3d').disabled = true;
+      syncState();
       const delta = axes.map((id) => $(id).valueAsNumber);
       if (!delta.every((x) => Number.isFinite(x) && Math.abs(x) <= 10000))
         throw Error('平移量须在 ±10000 mm 内');
@@ -757,6 +759,7 @@ export function createAssembly($) {
       $('fitHint').textContent = e.message;
     } finally {
       $('apply3d').disabled = false;
+      syncState();
     }
   };
   return {

@@ -1,3 +1,4 @@
+import {installReadState} from '../../packages/ui-dashboard/public/read-state.js';
 import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
 const statusText = (status) => ({ pass: '通过', fail: '未通过', unknown: '待复核' })[status] ?? '未检查';
 import { analyze } from '../../packages/core-geometry/src/acceptance.js';
@@ -99,10 +100,10 @@ async function handleFolder(input, which) {
   }
 }
 
-$('oldFile').addEventListener('change', (e) => handleSingleFile(e.target, 'old'));
-$('oldFolder').addEventListener('change', (e) => handleFolder(e.target, 'old'));
-$('newFile').addEventListener('change', (e) => handleSingleFile(e.target, 'new'));
-$('newFolder').addEventListener('change', (e) => handleFolder(e.target, 'new'));
+$('oldFile').addEventListener('change', (e) => page.track(() => handleSingleFile(e.target, 'old')));
+$('oldFolder').addEventListener('change', (e) => page.track(() => handleFolder(e.target, 'old')));
+$('newFile').addEventListener('change', (e) => page.track(() => handleSingleFile(e.target, 'new')));
+$('newFolder').addEventListener('change', (e) => page.track(() => handleFolder(e.target, 'new')));
 $('stlFile').addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
@@ -582,7 +583,8 @@ function renderStructuredDetails(r) {
     </table>`;
 }
 
-$('btnAnalyze').addEventListener('click', async () => {
+$('newBoardSelect').addEventListener('change', () => page.sync());
+$('btnAnalyze').addEventListener('click', () => page.track(async () => {
   const oldBoard = state.oldBoards[Number($('oldBoardSelect').value) || 0];
   const newBoard = state.newBoards[Number($('newBoardSelect').value) || 0];
   if (!oldBoard || !newBoard || !state.stlFile) {
@@ -613,11 +615,12 @@ $('btnAnalyze').addEventListener('click', async () => {
     $('btnSaveJson').disabled = false;
     $('btnHighlight').disabled = state.markers.length === 0;
     renderSvg(true);
+    $('extSvg').dataset.ready = String(!!out.plot);
     toast(`验收完成：${statusText(r.status)}`);
   } catch (err) {
     toast(`验收出错：${err.message}`);
   }
-});
+}));
 
 $('btnSaveHtml').addEventListener('click', () => {
   if (!state.output) return;
@@ -674,6 +677,7 @@ document.querySelectorAll('.mode-btn').forEach((btn) => {
     document.querySelectorAll('.mode-pane').forEach((p) => p.classList.remove('active'));
     btn.classList.add('active');
     $(`mode-${btn.dataset.mode}`)?.classList.add('active');
+    page.sync();
   });
 });
 
@@ -699,12 +703,34 @@ const post = (endpoint, body, signal) => postJson(serviceBase() + endpoint, body
 const models = setupModels(post, toast);
 
 import {watchCanvas} from './binding.js';
-const canvas=watchCanvas({host:edaHost(),post,toast,refresh:refreshCanvasContext,reset(){
+const canvas=watchCanvas({host:edaHost(),post,toast,refresh:refreshCanvasContext,track:fn=>page.track(fn),reset(){
   $('copilotOutput').replaceChildren();
   $('btnCopilotHighlightAll').disabled=true;
   copilotState.lastPayload=null;
+  copilotState.layerIds = [];
+  copilotState.scenarioId=null;
+  page.sync();
   $('copilotVerdict').textContent='待刷新';
 }});
+const page = installReadState(document.querySelector('.ext-shell'), [$('extSvg')], () => {
+  const view = document.querySelector('.mode-btn.active').dataset.mode;
+  const offline = view === 'offline';
+  const data = offline ? null : copilotState.lastPayload;
+  const after = !!(data?.afterAnalysis || data?.afterPcbScene) && !data?.repair?.rolledBack;
+  const scene = after ? data.afterPcbScene : data?.beforePcbScene ?? data?.pcbScene;
+  const offlineSha = state.newBoards[Number($('newBoardSelect').value)]?.sha256;
+  const offlineResult = state.output?.result;
+  const result = offline ? (offlineResult?.candidate?.source_sha256 === offlineSha ? offlineResult : null) :
+    (after ? data.afterAnalysis : data?.beforeAnalysis ?? data?.analysis)?.result;
+
+  return {
+    ready: copilotState.ready, view, data, scene, result, stage: after ? 'after' : 'before',
+    scenarioId: offline ? null : copilotState.scenarioId,
+    sha: offline ? offlineSha : canvas.boardSha(),
+    layerIds: offline ? [] : copilotState.layerIds,
+    selectionCount: offline ? 0 : canvas.selected().length, edaConnected: !!edaHost(),
+  };
+});
 let refreshing=false;
 async function refreshCanvasContext() {
   if(refreshing)return;
@@ -734,7 +760,7 @@ async function refreshCanvasContext() {
   } catch (err) {
     canvas.observe(null,null);
     box.textContent = `读取嘉立创画布状态失败：${err?.message || err}`;
-  } finally { refreshing=false; }
+  } finally { refreshing=false; page.sync(); }
 }
 
 async function selectOnLiveCanvas({ primitiveIds = [], netName = '', markers = [] } = {}) {
@@ -780,8 +806,13 @@ async function selectOnLiveCanvas({ primitiveIds = [], netName = '', markers = [
   }
 }
 
-function renderCopilotResult(data) {
+function renderCopilotResult(data, scenarioId = null) {
+  copilotState.scenarioId = scenarioId;
   copilotState.lastPayload = data;
+  const scene = (!data.repair?.rolledBack && data.afterPcbScene) || data.beforePcbScene || data.pcbScene;
+  const layers = new Set();
+  for (const kind of ['tracks','pads','regions']) for (const p of scene?.[kind] ?? []) layers.add(p.layerId);
+  copilotState.layerIds = [...layers].sort((a,b) => a-b);
   const vb = $('copilotVerdict');
   const [tone, status] = verdict(data);
   vb.className = 'pill ' + tone;
@@ -792,7 +823,7 @@ function renderCopilotResult(data) {
   const card = resultCard(data, { base, post: (url, body) => postJson(base + url, body),
     async onCommit(proposalId){
       const snapshot=canvas.snapshot();
-      const result=await postJson(base+'/api/studio/commit',{proposalId});
+      const result=await page.track(()=>postJson(base+'/api/studio/commit',{proposalId}));
       snapshot.check();
       if(copilotState.lastPayload===data)renderCopilotResult(result);
     },
@@ -848,28 +879,28 @@ async function pingCopilotServer() {
 }
 
 $('btnRefreshCanvas')?.addEventListener('click', refreshCanvasContext);
-$('btnPingServer')?.addEventListener('click', pingCopilotServer);
+$('btnPingServer')?.addEventListener('click', () => page.track(pingCopilotServer));
 $('btnCopilotHighlightAll')?.addEventListener('click', () => {
   if (copilotState.lastPayload?.markers?.length) {
     selectOnLiveCanvas({ markers: copilotState.lastPayload.markers });
   }
 });
 
-$('btnRunCopilotScenario')?.addEventListener('click', async () => {
+$('btnRunCopilotScenario')?.addEventListener('click', () => page.track(async () => {
   const scenarioId = $('copilotScenarioSelect')?.value;
   if (!scenarioId) return toast('请先连接本地服务');
   try {
     $('btnRunCopilotScenario').disabled = $('btnRunCopilotAgent').disabled = true;
     const data = await post('/api/run-scenario', { scenarioId });
     if (!data.ok) throw new Error(data.error || '执行失败');
-    renderCopilotResult(data);
+    renderCopilotResult(data, scenarioId);
     toast(verdict(data)[1]);
   } catch (err) {
     toast(`执行失败：${err.message}`);
   } finally {
     $('btnRunCopilotScenario').disabled = $('btnRunCopilotAgent').disabled = false;
   }
-});
+}));
 
 $('movePart').onclick=async()=>{
   try{
@@ -886,7 +917,7 @@ $('movePart').onclick=async()=>{
 $('btnRunCopilotAgent').onclick = setupComposer({
   input: $('copilotTask'), send: $('btnRunCopilotAgent'), stop: $('btnStopAgent'), toast,
   lock: [$('btnRunCopilotScenario'), $('agentServerUrl'), $('bindCanvas'), $('releaseCanvas'), ...canvas.paths.map($)],
-  async submit(task, signal) {
+  submit: (task, signal) => page.track(async () => {
     const snapshot=canvas.snapshot();
     const data = await postJson(serviceBase()+'/api/run-agent', {
       binding:snapshot.binding,
@@ -899,8 +930,11 @@ $('btnRunCopilotAgent').onclick = setupComposer({
     signal.throwIfAborted();
     snapshot.check();
     renderCopilotResult(data);
-  },
+  }),
 });
 
-refreshCanvasContext();
-pingCopilotServer().then(()=>{if(edaHost()&&copilotState.connected)canvas.bind();});
+page.track(async () => {
+  await Promise.all([refreshCanvasContext(), pingCopilotServer()]);
+  if (edaHost() && copilotState.connected) await canvas.bind();
+  copilotState.ready = true;
+});

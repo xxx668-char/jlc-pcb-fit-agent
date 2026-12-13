@@ -1,3 +1,4 @@
+import { staleError, sameSelection } from '../../fit-agent/src/binding.js';
 import path from 'node:path';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ export async function shellPositions({ stlPath, sha256 }) {
   if (!/\.stl$/i.test(stlPath) || !/^[a-f0-9]{64}$/.test(sha256)) throw stale('请先读取外壳并检查装配基准');
   if ((await stat(stlPath)).size > 128 * 1024 ** 2) throw stale('外壳超过 128 MB，请先简化网格');
   const bytes = await readFile(stlPath);
-  if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw stale('外壳已变更，请重新读取');
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw staleError('外壳已变更，请重新读取');
   const visit = readMesh(bytes);
   let size = 0;
   visit(() => {
@@ -30,7 +31,7 @@ export async function shellPositions({ stlPath, sha256 }) {
 // Resolve the saved PCB from the editor session, never from a display title.
 export async function bindCanvas(client, sessions, expected) {
   const { sessionId, projectUuid, pcbUuid } = expected;
-  if (!sessionId && (!projectUuid || !pcbUuid)) throw stale('请先在嘉立创打开 PCB 图页');
+  if (!sessionId && (!projectUuid || !pcbUuid)) throw staleError('请先在嘉立创打开 PCB 图页');
   const matches = [];
   for (const s of sessions) {
     if (sessionId && String(sessionId) !== String(s.sessionId)) continue;
@@ -69,10 +70,12 @@ export async function bindCanvas(client, sessions, expected) {
         });
     }
   }
-  if (matches.length !== 1) throw stale('活动图页与本地工程无法唯一匹配，请检查是否已保存并重新绑定');
+  if (matches.length !== 1) throw staleError('活动图页与本地工程无法唯一匹配，请检查是否已保存并重新绑定');
   const found = matches[0];
   if (expected.expectedSha256 && expected.expectedSha256 !== found.expectedSha256)
-    throw stale('工程已改变，请刷新画板');
+    throw staleError('工程已改变，请刷新画板');
+  if (expected.selectedIds != null && !sameSelection(expected.selectedIds, found.selectedIds))
+    throw staleError('嘉立创选区已变化');
   return found;
 }
 
