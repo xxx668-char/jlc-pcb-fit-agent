@@ -184,6 +184,9 @@ function updateScaleBar() {
 function applyViewBox() {
   const { x, y, w, h } = state.viewBox;
   svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  const rect = svg.getBoundingClientRect();
+  const pxPerMm = svg.getScreenCTM()?.a || (rect.width && w ? rect.width / w : 1);
+  svg.style.setProperty('--net-label-opacity', pxPerMm >= 18 ? '0.92' : '0');
   updateScaleBar();
   positionCallouts();
 }
@@ -526,7 +529,8 @@ function renderCad(resetZoom = false) {
     out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${tr.layerId}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" opacity="0.94" />`);
   }
 
-  // 5. Pads & Vias (JLCEDA Red/Blue SMD + Gold/Silver Multi-Layer + Dark Drill)
+  // 5. Pads & Vias (JLCEDA Red/Blue SMD + Gold/Silver Multi-Layer + Solder-Mask Halo + Zoom Net Labels)
+  const netLabels = [];
   if ($('layerPads').checked && scene) {
     for (const p of scene.pads ?? []) {
       if (!studio.visible(p.layerId) || (inner(p.layerId) && !$('layerInner').checked)
@@ -537,28 +541,39 @@ function renderCad(resetZoom = false) {
       const sy = -y;
       const w = Math.max(p.widthMm || 0.4, sw * 2.2);
       const h = Math.max(p.heightMm || 0.4, sw * 2.2);
-      let fill = '#e5c07b';
+      let fill = '#e6c27a';
       if (p.layerId === 1) fill = '#ff4d4f';
       else if (p.layerId === 2) fill = '#3b82f6';
       if (!p.plated && p.holeMm > 0) fill = '#94a3b8';
-      const stroke = p.netChanged || p.isConflict ? '#f43f5e' : 'rgba(255,255,255,0.28)';
+      const stroke = p.netChanged || p.isConflict ? '#f43f5e' : 'rgba(255,255,255,0.34)';
       const strokeW = p.netChanged || p.isConflict ? sw * 1.4 : sw * 0.35;
       const rot = p.angleDeg ? ` transform="rotate(${-p.angleDeg} ${x} ${sy})"` : '';
+      const maskExpand = Math.max(sw * 0.75, 0.05);
 
       if (p.shape === 'RECT' || p.shape === 'ROUNDRECT' || p.shape === 'ROUND_RECT') {
-        const rx = p.shape === 'RECT' ? 0 : Math.min(w, h) * 0.2;
+        const rx = p.shape === 'RECT' ? 0 : Math.min(w, h) * 0.22;
         out.push(
-          `<rect class="pickable" data-prim-key="${escapeHtml(key)}" x="${x - w / 2}" y="${sy - h / 2}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" fill-opacity="0.9" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
+          `<rect x="${x - w / 2 - maskExpand}" y="${sy - h / 2 - maskExpand}" width="${w + maskExpand * 2}" height="${h + maskExpand * 2}" rx="${rx + maskExpand * 0.5}" fill="#090c11" fill-opacity="0.72" pointer-events="none"${rot} />` +
+          `<rect class="pickable" data-prim-key="${escapeHtml(key)}" x="${x - w / 2}" y="${sy - h / 2}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" fill-opacity="0.94" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
         );
       } else {
         out.push(
-          `<ellipse class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" fill-opacity="0.9" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
+          `<ellipse cx="${x}" cy="${sy}" rx="${w / 2 + maskExpand}" ry="${h / 2 + maskExpand}" fill="#090c11" fill-opacity="0.72" pointer-events="none"${rot} />` +
+          `<ellipse class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" fill-opacity="0.94" stroke="${stroke}" stroke-width="${strokeW}"${rot} />`
         );
       }
       if (p.holeMm > 0) {
         out.push(
-          `<circle cx="${x}" cy="${sy}" r="${Math.max(p.holeMm / 2, sw * 0.8)}" fill="#0a0d12" stroke="#475569" stroke-width="${sw * 0.3}" pointer-events="none" />`
+          `<circle cx="${x}" cy="${sy}" r="${Math.max(p.holeMm / 2, sw * 0.8)}" fill="#090c11" stroke="#475569" stroke-width="${sw * 0.35}" pointer-events="none" />`
         );
+      }
+      if (p.netName && netLabels.length < 140 && Math.min(w, h) >= 0.22) {
+        const labelSize = Math.min(Math.min(w, h) * 0.42, fontSize * 0.75, 0.42);
+        if (labelSize >= 0.1) {
+          netLabels.push(
+            `<text x="${x}" y="${sy}" fill="#f8fafc" font-size="${labelSize}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#090c11" stroke-width="${labelSize * 0.28}">${escapeHtml(String(p.netName).slice(0, 10))}</text>`
+          );
+        }
       }
     }
 
@@ -567,14 +582,44 @@ function renderCad(resetZoom = false) {
       state.primIndex.set(key, { kind: 'via', ...v });
       const [x, y] = v.xy;
       const sy = -y;
+      const rOuter = Math.max(v.outerMm / 2, sw * 1.4);
+      const maskPad = Math.max(sw * 0.65, 0.04);
       out.push(
-        `<circle class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" r="${Math.max(v.outerMm / 2, sw * 1.4)}" fill="#cbd5e1" stroke="#475569" stroke-width="${sw * 0.3}" />` +
-          `<circle cx="${x}" cy="${sy}" r="${Math.max(v.holeMm / 2, sw * 0.6)}" fill="#0a0d12" pointer-events="none" />`
+        `<circle cx="${x}" cy="${sy}" r="${rOuter + maskPad}" fill="#090c11" fill-opacity="0.75" pointer-events="none" />` +
+        `<circle class="pickable" data-prim-key="${escapeHtml(key)}" cx="${x}" cy="${sy}" r="${rOuter}" fill="#d1d9e6" stroke="#64748b" stroke-width="${sw * 0.35}" />` +
+          `<circle cx="${x}" cy="${sy}" r="${Math.max(v.holeMm / 2, sw * 0.6)}" fill="#090c11" stroke="#334155" stroke-width="${sw * 0.25}" pointer-events="none" />`
       );
     }
   }
+  if (scene?.tracks?.length && netLabels.length < 180) {
+    for (const tr of scene.tracks) {
+      if (!tr.netName || !tr.points || tr.points.length < 2) continue;
+      if (tr.layerId === 1 && !$('layerTop').checked) continue;
+      if (tr.layerId === 2 && !$('layerBottom').checked) continue;
+      if (inner(tr.layerId) && !$('layerInner').checked) continue;
+      let bestLen = 0, mid = null;
+      for (let i = 1; i < tr.points.length; i++) {
+        const a = tr.points[i - 1], b = tr.points[i];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len > bestLen) {
+          bestLen = len;
+          mid = [(a[0] + b[0]) / 2, -(a[1] + b[1]) / 2];
+        }
+      }
+      if (mid && bestLen >= 1.2) {
+        const ts = Math.min(Math.max((tr.widthMm || 0.2) * 0.72, 0.14), fontSize * 0.7, 0.36);
+        netLabels.push(
+          `<text x="${mid[0]}" y="${mid[1]}" fill="#e2e8f0" font-size="${ts}" font-family="var(--mono)" font-weight="600" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#090c11" stroke-width="${ts * 0.32}">${escapeHtml(String(tr.netName).slice(0, 10))}</text>`
+        );
+        if (netLabels.length >= 180) break;
+      }
+    }
+  }
 
-  // 6. Silkscreen & Component Designators (#facc15)
+  // 6. Silkscreen & Component Designators (#facc15) + Zoom Net Labels
+  if (netLabels.length) {
+    out.push(`<g class="pcb-net-labels" pointer-events="none">${netLabels.join('')}</g>`);
+  }
   if ($('layerSilk').checked && scene) {
     for (const s of scene.silkscreen ?? []) {
       const col = s.layerId === 4 ? '#a3e635' : '#facc15';
@@ -673,26 +718,32 @@ function renderCad(resetZoom = false) {
     const sp = state.selectedPrim;
     if (sp.points?.length) {
       out.push(
-        `<path d="${pointsToPath(sp.points, false)}" fill="none" stroke="#38bdf8" stroke-width="${Math.max((sp.widthMm || sw) * 1.6, sw * 2.2)}" stroke-linecap="round" opacity="0.85" pointer-events="none" />`
+        `<path d="${pointsToPath(sp.points, false)}" fill="none" stroke="#67e8f9" stroke-width="${Math.max((sp.widthMm || sw) * 1.45, sw * 1.9)}" stroke-linecap="round" opacity="0.88" pointer-events="none" />`
       );
     } else if (sp.xy) {
       const [sx, sy] = sp.xy;
-      const r = Math.max((sp.widthMm || sp.outerMm || 1) * 0.75, sw * 5);
+      const r = Math.max((sp.widthMm || sp.outerMm || 0.8) * 0.72, sw * 3.6);
       out.push(
-        `<circle cx="${sx}" cy="${-sy}" r="${r}" fill="none" stroke="#38bdf8" stroke-width="${sw * 1.5}" stroke-dasharray="${sw * 2} ${sw * 1.5}" pointer-events="none" />`
+        `<rect x="${sx - r}" y="${sy - r}" width="${r * 2}" height="${r * 2}" rx="${sw * 0.8}" fill="none" stroke="#67e8f9" stroke-width="${sw * 1.15}" stroke-dasharray="${sw * 1.8} ${sw * 1.2}" pointer-events="none" />`
       );
     }
   }
 
-  // 10. Focus Reticle
+  // 10. Focus Reticle (Precision JLCEDA Corner Brackets)
   if (state.focusPoint) {
     const [fx, fy] = state.focusPoint;
-    const r = sw * 7.5;
+    const r = sw * 5.2;
+    const arm = sw * 2.1;
+    const brackets = [
+      `M${fx - r} ${-fy - r + arm} V${-fy - r} H${fx - r + arm}`,
+      `M${fx + r - arm} ${-fy - r} H${fx + r} V${-fy - r + arm}`,
+      `M${fx - r} ${-fy + r - arm} V${-fy + r} H${fx - r + arm}`,
+      `M${fx + r - arm} ${-fy + r} H${fx + r} V${-fy + r - arm}`,
+    ].join(' ');
     out.push(
-      `<g class="pulse-halo" stroke="#38bdf8" stroke-width="${sw * 1.2}" fill="none" pointer-events="none">` +
-        `<circle cx="${fx}" cy="${-fy}" r="${r}" />` +
-        `<line x1="${fx - r * 1.5}" y1="${-fy}" x2="${fx + r * 1.5}" y2="${-fy}" />` +
-        `<line x1="${fx}" y1="${-fy - r * 1.5}" x2="${fx}" y2="${-fy + r * 1.5}" />` +
+      `<g class="pulse-halo" stroke="#38bdf8" stroke-width="${sw * 1.1}" stroke-linecap="round" fill="none" pointer-events="none">` +
+        `<path d="${brackets}" />` +
+        `<circle cx="${fx}" cy="${-fy}" r="${sw * 1.5}" stroke-opacity="0.7" />` +
         `</g>`
     );
   }
@@ -1197,6 +1248,7 @@ const sendMessage = setupComposer({
 $('kbOpen').onclick=async()=>{
   const target=$('kbResults'),q=$('kbQuery');
   $('kbDialog').showModal();
+  const catNames = { assembly: '装配', electrical: '电气', dfm: '制造 DFM', bridge: '嘉立创连接', llm: '模型调用' };
   try{
     const {items}=await (await fetch('/api/knowledge')).json();
     q.oninput=()=>{
@@ -1204,14 +1256,33 @@ $('kbOpen').onclick=async()=>{
       const query=q.value.trim().toLowerCase();
       for(const item of items.filter(r=>Object.values(r).join(' ').toLowerCase().includes(query)||new RegExp(r.pattern,'i').test(query))){
         const detail=document.createElement('details');
+        detail.className='kb-item';
         const summary=document.createElement('summary');
-        summary.textContent=item.title;
+        const cat=document.createElement('span');
+        cat.className='kb-cat';
+        cat.textContent=catNames[item.category]||item.category||'通用';
+        summary.append(cat, document.createTextNode(item.title));
         detail.open=!!query;
         detail.append(summary);
-        for(const text of [item.advice,item.check,item.source]){
+        const body=document.createElement('div');
+        body.className='kb-body';
+        const fields = [
+          item.rootCause && ['常见根因', item.rootCause],
+          item.advice && ['处理建议', item.advice],
+          item.check && ['核对清单', item.check],
+        ].filter(Boolean);
+        for(const [label, text] of fields){
           const line=document.createElement('p');
-          line.textContent=text;line.style.overflowWrap='anywhere';detail.append(line);
+          line.textContent=`${label}：${text}`;
+          body.append(line);
         }
+        if(item.source){
+          const src=document.createElement('div');
+          src.className='kb-source';
+          src.textContent=`规则来源：${item.source}`;
+          body.append(src);
+        }
+        detail.append(body);
         target.append(detail);
       }
       if(!target.children.length)target.textContent='没有匹配项，请核对最早的报错。';
