@@ -78,6 +78,10 @@ function parseRecordStrokeMm(record) {
   try {
     return strokePath(record).points;
   } catch {
+    if (record.type === 'BOARD') {
+      const path = record.data?.path;
+      return parseRawPathMm(Array.isArray(path?.[0]) ? path[0] : path);
+    }
     if (record.type === 'POLY') return parseRawPathMm(record.data?.path);
     const d = record.data;
     if ([d?.startX, d?.startY, d?.endX, d?.endY].every(Number.isFinite)) {
@@ -221,7 +225,11 @@ export function extractPcbScene(
       if (!data || LAYER_META.has(type)) continue;
 
       if (type === 'BOARD' || data.layerId === 11) {
-        if (STROKE_TYPES.has(type) || (manufacturing && type === 'BOARD')) {
+        if (type === 'BOARD' && Array.isArray(data.path?.[0])) {
+          parseRegionRingsMm(data.path).forEach((ring, idx) => {
+            outlines.push({ id: String(id) + (idx ? ':' + idx : ''), layerId: 11, points: ring.map(toCase) });
+          });
+        } else if (STROKE_TYPES.has(type) || type === 'BOARD') {
           const ptsMm = parseRecordStrokeMm(rec);
           if (ptsMm.length >= 2) {
             outlines.push({

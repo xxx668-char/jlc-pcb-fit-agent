@@ -160,9 +160,13 @@ function professionalGeometry(entries) {
   for (const { type, id, data } of entries) {
     if (data.layerId === 11 || isBoardPath({ type, data })) {
       if (type === 'POLY' || type === 'BOARD') {
-        const segment = polyPath(data.path);
-        paths.push(segment.points);
-        arcs += segment.arcs;
+        const subpaths = type === 'BOARD' && Array.isArray(data.path?.[0]) ? data.path : [data.path];
+        if (subpaths.length !== 1) throw new Error('板框包含多个闭合环，暂不支持自动裁切');
+        for (const sub of subpaths) {
+          const segment = polyPath(sub);
+          paths.push(segment.points);
+          arcs += segment.arcs;
+        }
       } else if (type === 'LINE' || type === 'ARC' || type === 'CARC') {
         const [from, to] = pairs([data.startX, data.startY, data.endX, data.endY], mil);
         if (type === 'LINE') paths.push([from, to]);

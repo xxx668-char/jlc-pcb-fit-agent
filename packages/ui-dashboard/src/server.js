@@ -36,6 +36,7 @@ import { createRoundedRevB } from '../../../benchmarks/pro-datum/rounded.mjs';
 import { runEvaluationSuite } from '../../../benchmarks/eval-suite.mjs';
 import { extractPcbScene } from './pcb-preview.js';
 import { createRepairStore } from './repairs.js';
+import { resolveAltiumProject } from './altium-import.js';
 import { resolvedPath } from '../../fit-agent/src/evidence.js';
 
 import { appVersion, extensionStatus, localModelStatus } from '../../../scripts/runtime-status.mjs';
@@ -1336,7 +1337,11 @@ export function createDashboardServer({
         try {
           const proDir = path.join(benchmarksDir, 'pro-datum');
           const revB = path.join(proDir, 'RevB');
-          const project = /\.eprj3$/i.test(requestedProjectDir) ? path.dirname(requestedProjectDir) : requestedProjectDir;
+          const importedProject = !body.binding && typeof requestedProjectDir === 'string' && requestedProjectDir.trim()
+            ? await resolveAltiumProject(requestedProjectDir, { cacheRoot: path.join(workRoot, 'altium-imports') })
+            : null;
+          const effectiveRequestedDir = importedProject?.convertedDir ?? requestedProjectDir;
+          const project = /\.eprj3$/i.test(effectiveRequestedDir) ? path.dirname(effectiveRequestedDir) : effectiveRequestedDir;
           let newProjectDir = project;
           let effectiveRulesPath = rulesPath;
           let customRules = rulesJson?.trim();
@@ -1423,6 +1428,7 @@ export function createDashboardServer({
           return sendJson(res, 200, {
             ok: true,
             mode: 'agent',
+            importedProject,
             simulated: false,
             finalStatus: run.finalStatus,
             selection: run.selection,

@@ -398,6 +398,15 @@ function computeFitBox(plot, scene) {
   if (scene?.outlines?.length) {
     for (const o of scene.outlines) all.push(...(o.points ?? []));
   }
+  if (!all.length && scene) {
+    for (const p of [...(scene.pads ?? []), ...(scene.vias ?? []), ...(scene.components ?? [])]) {
+      if (Array.isArray(p?.xy)) all.push(p.xy);
+    }
+    for (const t of scene.tracks ?? []) all.push(...(t.points ?? []));
+    for (const r of scene.regions ?? []) {
+      for (const ring of r.rings ?? []) all.push(...ring);
+    }
+  }
   if (!all.length) return { x: -10, y: -10, w: 20, h: 20 };
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [x, y] of all) {
@@ -1543,6 +1552,11 @@ async function openCustom(checkFit) {
       const {binding}=await postJson('/api/studio/bind',state.activeContext.binding);
       ctx.binding=binding;
     }
+    if (data.importedProject?.convertedDir) {
+      ctx.newProjectDir = data.importedProject.convertedDir;
+      const baseName = data.importedProject.sourcePath?.split(/[\\/]/).at(-1) || 'PcbDoc';
+      ctx.label = `Altium 转换副本 · ${baseName}`;
+    }
     if (ctx.newProjectDir === state.status.repoRoot + '/benchmarks/complex-mcu') ctx.preset = 'complex-mcu';
     state.activeContext = ctx;
     $('ctxSummary').textContent = ctx.label;
@@ -1552,6 +1566,7 @@ async function openCustom(checkFit) {
     document.querySelectorAll('.chip-btn.active').forEach((el) => el.classList.remove('active'));
     $('customModal').classList.add('hidden');
     revisionUI.start(data);applyPayload(data, checkFit ? '板壳尺寸检查' : '已打开 PCB');
+    if (data.importedProject) showToast('已通过嘉立创后台无损转换 Altium 副本，原文件零改动');
   } catch (err) {
     showToast(err.message);
   } finally {

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import childProcess from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createDashboardServer } from '../src/server.js';
+import { resolveAltiumProject } from '../src/altium-import.js';
 import { createProjectCopy } from '../../eda-bridge/src/index.js';
 import { createRepairStore } from '../src/repairs.js';
 import { verifyArchive } from './verify-archive.js';
@@ -67,6 +70,154 @@ test('只读看板仅在请求巡检时增加一次综合检查，并逐项解�
 const pro = path.join(repoRoot, 'benchmarks', 'pro-datum');
 const readOnlyFit = { ...readOnlyBoard, task: '查找问题', oldPath: path.join(pro, 'RevA'),
   newProjectDir: path.join(pro, 'RevB'), stlPath: path.join(pro, 'housing.stl'), rulesPath: path.join(pro, 'fixed.json') };
+
+async function altiumFixture(t) {
+  const root = await mkdtemp(path.join(repoRoot, 'tmp', 'altium-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fileName = "样板'1.PcbDoc";
+  const sourcePath = path.join(root, fileName);
+  const bytes = randomBytes(128);
+  const sourceSha256 = createHash('sha256').update(bytes).digest('hex');
+  await writeFile(sourcePath, bytes);
+  return { root, sourcePath, bytes, fileName, sourceSha256, cacheRoot: path.join(root, 'cache') };
+}
+
+test('Altium 跳过原生工程、非工程文件和不存在的路径，明确拒绝多板目录与缺失 CLI', async t => {
+  const { root, sourcePath, cacheRoot } = await altiumFixture(t);
+  const options = { cacheRoot, executablePath: path.join(root, 'missing.exe') };
+  assert.equal(await resolveAltiumProject(path.join(root, 'missing.PcbDoc'), options), null);
+  assert.equal(await resolveAltiumProject(readOnlyFit.oldPath, options), null);
+  await assert.rejects(resolveAltiumProject(root, options), { status: 422, message: /未检测到嘉立创.*CLI.*\.eprj3/ });
+  const other = path.join(root, 'other.PCBDOC');
+  await writeFile(other, 'other');
+  await assert.rejects(resolveAltiumProject(root, options), { status: 400, message: /多个 .*PcbDoc.*完整路径/ });
+  await assert.rejects(resolveAltiumProject(sourcePath, options), { status: 422 });
+  for (const ext of ['.eprj3', '.epcb2']) {
+    const native = path.join(root, 'board' + ext);
+    await writeFile(native, '');
+    assert.equal(await resolveAltiumProject(native, options), null);
+    assert.equal(await resolveAltiumProject(root, options), null);
+    await rm(native);
+  }
+});
+
+test('Altium 只读导入按源字节缓存，复用根目录和一级子目录的工程', async t => {
+  const { root, sourcePath, bytes, fileName, sourceSha256, cacheRoot } = await altiumFixture(t);
+  const cacheDir = path.join(cacheRoot, sourceSha256.slice(0, 16));
+  const expected = { format: 'altium', sourcePath, sourceSha256, convertedDir: cacheDir };
+  const imported = await resolveAltiumProject(root, { cacheRoot, async runImport(input) {
+    assert.deepEqual(input, { pcbDocPath: sourcePath, pcbBytes: bytes, cacheDir, fileName });
+    await writeFile(path.join(cacheDir, 'board.eprj3'), 'project');
+  } });
+  assert.deepEqual(imported, { ...expected, cached: false });
+  const options = { cacheRoot, executablePath: '' };
+  assert.deepEqual(await resolveAltiumProject(sourcePath, options), { ...expected, cached: true });
+  const convertedDir = path.join(cacheDir, 'nested');
+  await mkdir(convertedDir);
+  await rename(path.join(cacheDir, 'board.eprj3'), path.join(convertedDir, 'board.EPRJ3'));
+  assert.deepEqual(await resolveAltiumProject(root, options), { ...expected, convertedDir, cached: true });
+  assert.deepEqual(await readFile(sourcePath), bytes);
+});
+
+test('Altium 未生成工程或导入期间源文件变化时拒绝使用结果', async t => {
+  const { sourcePath, cacheRoot } = await altiumFixture(t);
+  await assert.rejects(resolveAltiumProject(sourcePath, { cacheRoot, runImport: async () => {} }), /未生成 .*eprj3/);
+  await assert.rejects(resolveAltiumProject(sourcePath, {
+    cacheRoot, runImport: () => writeFile(sourcePath, 'simulated concurrent save'),
+  }), { status: 409, message: /源文件发生变化/ });
+});
+
+test('Altium 拒绝接管已有会话及用户窗口，打开失败仅销毁本次新建的后台会话', async t => {
+  const { sourcePath, cacheRoot } = await altiumFixture(t);
+  const options = { cacheRoot, executablePath: process.execPath };
+  const existing = { sessionId: 'old', origin: 'cli', headless: true };
+  let opened;
+  const operations = [];
+  t.mock.method(childProcess, 'execFile', (exe, argv, opts, done) => {
+    if (argv[0] === 'session' && argv[1] === 'list') return done(null, JSON.stringify({ ok: true, value: [existing] }));
+    if (argv[0] === 'open') return done(null, JSON.stringify(opened));
+    operations.push(argv);
+    done(null, '{"ok":true}');
+  });
+  for (const value of [existing, { sessionId: 'person', origin: 'user', headless: false }]) {
+    opened = { ok: true, value };
+    await assert.rejects(resolveAltiumProject(sourcePath, options), /独立的嘉立创后台会话/);
+  }
+  assert.deepEqual(operations, []);
+  opened = { ok: false, error: { message: 'mount failed', data: { ...existing, sessionId: 'new' } } };
+  await assert.rejects(resolveAltiumProject(sourcePath, options), /mount failed/);
+  assert.deepEqual(operations, [['session', 'close', '--session', 'new', '--destroy']]);
+});
+
+test('Altium 模拟后台 CLI 导入，失败清理、单次回环取件和 run-agent 缓存复用', async t => {
+  const { sourcePath, bytes, fileName, sourceSha256 } = await altiumFixture(t);
+  const cacheRoot = path.join(repoRoot, 'tmp', 'altium-imports');
+  const cacheDir = path.join(cacheRoot, sourceSha256.slice(0, 16));
+  await mkdir(cacheRoot, { recursive: true });
+  await mkdir(cacheDir);
+  t.after(() => rm(cacheDir, { recursive: true, force: true }));
+  const options = { cacheRoot, executablePath: process.execPath };
+  const session = { sessionId: 'new', origin: 'cli', headless: true };
+  let active = false, fail = true, closed = 0, url, codeFile;
+  async function simulate(argv) {
+    const arg = flag => argv[argv.indexOf(flag) + 1];
+    if (argv[0] === 'session' && argv[1] === 'list') return active ? [session] : [];
+    if (argv[0] === 'open') {
+      assert.deepEqual(argv, ['open', '--headless', '--timeout', '45000']);
+      active = true;
+      return session;
+    }
+    if (argv[0] === 'session') {
+      assert.deepEqual(argv, ['session', 'close', '--session', 'new', '--destroy']);
+      active = false;
+      closed++;
+      return true;
+    }
+    assert.equal(argv[0], 'invoke');
+    assert.equal(arg('--ext-uuid'), 'eda');
+    assert.equal(arg('--timeout'), '120000');
+    assert.equal(arg('--session'), 'new');
+    codeFile = arg('--code-file');
+    const script = await readFile(codeFile, 'utf8');
+    const args = JSON.parse(arg('--args'));
+    assert.equal(args.fileName, fileName);
+    assert.equal(path.dirname(path.dirname(args.outDir)), cacheDir);
+    url = args.url;
+    assert.equal(new URL(url).hostname, '127.0.0.1');
+    assert.equal((await fetch(new URL('/', url))).status, 404);
+    const response = await fetch(url);
+    assert.equal(response.headers.get('access-control-allow-origin'), '*');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.equal((await fetch(url)).status, 404);
+    assert.match(script, /boardOutlineSource: 'keepout'/);
+    await createProjectCopy(readOnlyFit.oldPath, path.join(args.outDir, 'converted'));
+    if (fail) throw new Error('simulated CLI failure');
+    return true;
+  }
+  t.mock.method(childProcess, 'execFile', (exe, argv, opts, done) => {
+    simulate(argv).then(value => done(null, JSON.stringify({ ok: true, value })), error => done(error, ''));
+  });
+  await assert.rejects(resolveAltiumProject(sourcePath, options), /simulated CLI failure/);
+  assert.equal(closed, 1);
+  assert.deepEqual(await readdir(cacheDir), []);
+  await assert.rejects(fetch(url));
+  fail = false;
+  const result = await resolveAltiumProject(sourcePath, options);
+  assert.equal(result.cached, false);
+  assert.equal(closed, 2);
+  await assert.rejects(readFile(codeFile), { code: 'ENOENT' });
+  await assert.rejects(fetch(url));
+  const base = await listen(t, createDashboardServer());
+  const reply = await (await post(base + '/api/run-agent', {
+    ...readOnlyBoard, newProjectDir: sourcePath, task: '只读查看 PCB',
+  })).json();
+  assert.equal(reply.ok, true, reply.error);
+  assert.deepEqual(reply.importedProject, { ...result, cached: true });
+  assert.equal(reply.ledger.inputs.newProjectDir, result.convertedDir);
+  assert.ok(reply.pcbScene.outlines.length);
+  assert.deepEqual(await readFile(sourcePath), bytes);
+  assert.equal(closed, 2);
+});
 
 test('只读板壳诊断同时解释截面干涉和制造预警，禁止执行改板', async t => {
   const url = await listen(t, createDashboardServer()) + '/api/run-agent';

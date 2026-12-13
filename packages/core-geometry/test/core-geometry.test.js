@@ -9,7 +9,9 @@ import JSZip from 'jszip';
 import { roundedRevBText } from '../../../benchmarks/pro-datum/rounded.mjs';
 import { loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimAxisAlignedOutline, patchTrimOutline, scanPcbObstacles } from '../src/index.js';
 import { analyze } from '../src/acceptance.js';
-import { digest, loadFile, loadFolder } from '../src/inputs.js';
+import { digest, loadFile, loadFolder, readBoard } from '../src/inputs.js';
+import { extractPcbScene } from '../src/pcb-scene.js';
+import { checkJlcDfm } from '../src/jlc-dfm.js';
 import { offlineHtml } from '../src/report.js';
 
 const example = fileURLToPath(new URL('../../../benchmarks/exi-ccw/', import.meta.url));
@@ -285,6 +287,53 @@ test('记录最高 ticket、删除记录、铜层图元、区域和关联封装�
   assert.ok(byId.get('Q1').geometry.getEnvelopeInternal().getMinX() < 0.26);
   const blocked = patchMoveNpthHole({ epcb2Text: board, holeId: 'e2', targetXyMm: [0, 0] });
   assert.equal(blocked.conflicts.find(({ id }) => id === 'Q1')?.distance_mm, 0);
+});
+
+test('Altium BOARD 单环尺寸与显示、制造和障碍扫描一致，多环只可显示', async () => {
+  const rect = ['R', 0, 0, 1000, 500];
+  const source = path => appendRows(dochead('PCB', 'ad'), frame('BOARD', 'border', { path }));
+  const load = async text => (await loadFile(new File([text], 'ad.epcb2'))).boards[0];
+  const text = source([rect]);
+  const bounds = [0, 0, 25.4, 12.7];
+  assert.deepEqual(readBoard(await load(text), 0.02).outline.bounds, bounds);
+  assert.deepEqual(scanPcbObstacles(text).outline.bounds, bounds);
+  for (const manufacturing of [false, true]) {
+    for (const data of [text, source(rect)]) {
+      assert.deepEqual(extractPcbScene(data, { manufacturing }).outlines, [{
+        id: 'border', layerId: 11, points: [[0, 0], [25.4, 0], [25.4, 12.7], [0, 12.7], [0, 0]],
+      }]);
+    }
+  }
+  const checks = checkJlcDfm(text).checks;
+  assert.equal(checks.find(c => c.id === 'OUTLINE').status, 'pass');
+  assert.deepEqual(['SIZE_X', 'SIZE_Y'].map(id => checks.find(c => c.id === id).valueMm), bounds.slice(2));
+
+  const multi = source([rect, ['R', 100, 100, 50, 50]]);
+  const board = await load(multi);
+  assert.throws(() => readBoard(board, 0.02), /板框/);
+  assert.equal(scanPcbObstacles(multi).outline, null);
+  assert.equal(checkJlcDfm(multi).checks.find(c => c.id === 'OUTLINE').status, 'fail');
+  assert.deepEqual(extractPcbScene(multi).outlines.map(o => o.id), ['border', 'border:1']);
+});
+
+test('Altium POURED 仅匹配可解析的铜层 POUR，拒绝孤立、非法或自带层的缓存', () => {
+  const id = '["POURED","ie0"]';
+  const pour = { layerId: 1, path: [['R', 50, 50, 100, 100]] };
+  const scan = (key, data, parent = pour) => scanPcbObstacles(appendRows(dochead('PCB', 'ad'),
+    frame('POURED', key, data), frame('POUR', 'ie0', parent)));
+  const fill = { pourFill: [] };
+  const valid = scan(id, fill);
+  assert.deepEqual(valid.unknownCopperPrimitives, []);
+  assert.deepEqual(valid.obstacles.map(o => o.id), ['ie0']);
+  for (const [key, data, parent] of [
+    ['["POURED","missing"]', fill], ['bad', fill], ['["OTHER","ie0"]', fill],
+    ['["POURED","ie0",1]', fill], [id, {}], [id, { pourFill: 'bad' }],
+    [id, { ...fill, layerId: 1 }], [id, { ...fill, layerId: 3 }],
+    [id, fill, { ...pour, layerId: 3 }], [id, fill, null],
+  ]) {
+    assert.deepEqual(scan(key, data, parent).unknownCopperPrimitives.map(o => o.id), [key]);
+  }
+  assert.deepEqual(scan(id, fill, { ...pour, path: [] }).unknownCopperPrimitives.map(o => o.id), [id, 'ie0']);
 });
 
 test('未知铜区和铜图元让两种修补拒绝写出，并给出具体图元', async () => {

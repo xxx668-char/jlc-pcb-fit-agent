@@ -100,6 +100,10 @@ export function pcbPath(path) {
 }
 
 export function strokePath({ type, data }) {
+  if (type === 'BOARD' && Array.isArray(data.path) && Array.isArray(data.path[0])) {
+    if (data.path.length !== 1) throw new Error('板框包含多个闭合环，暂不支持自动裁切');
+    return pcbPath(data.path[0]);
+  }
   if (type === 'POLY' || type === 'BOARD') return pcbPath(data.path);
   const from = xyMm(data.startX, data.startY), to = xyMm(data.endX, data.endY);
   if (type === 'LINE') return { points: [from, to], arcs: 0 };
@@ -214,6 +218,16 @@ export function collectObstacles({ board, footprints }, excludePadId) {
   const footprintRefs = new Map(board.entries.filter(({ type, data }) => type === 'ATTR' && data.key === 'Footprint')
     .map(({ data }) => [data.parentId, data.value]));
   const footprintRadii = new Map(), through = new Set();
+  // A cache may precede its parent. Keep the validated geometry for the obstacle pass.
+  const validPourIds = new Map();
+  for (const record of board.entries) {
+    if (record.type !== 'POUR' || !Number.isInteger(record.data.layerId) || !isCopper(record.data.layerId)) continue;
+    try {
+      validPourIds.set(record.id, regionShape(record));
+    } catch {
+      // The normal pass below reports the invalid parent with its own ID and reason.
+    }
+  }
 
   for (const record of board.entries) {
     const { id, type, data } = record;
@@ -222,6 +236,13 @@ export function collectObstacles({ board, footprints }, excludePadId) {
       if (isBoardPath(record)) {
         if (data.layerId != null && data.layerId !== 11) throw new Error('板框与图层标识冲突');
         continue;
+      }
+      if (type === 'POURED') {
+        let key;
+        try { if (typeof id === 'string') key = JSON.parse(id); } catch { /* unrecognized cache */ }
+        if (Array.isArray(key) && key.length === 2 && key[0] === 'POURED' && validPourIds.has(key[1])
+            && data.layerId == null && Array.isArray(data.pourFill)) continue;
+        throw new Error(Number.isInteger(data.layerId) ? '不支持的铜层图元' : '图元缺少有效层编号');
       }
       if (type === 'PAD' || type === 'VIA') {
         center = xyMm(data.centerX, data.centerY);
@@ -246,6 +267,7 @@ export function collectObstacles({ board, footprints }, excludePadId) {
         throw new Error('图元缺少有效层编号');
       } else if (isCopper(data.layerId) && !layerMetadata.has(type)) {
         if (strokes.has(type)) ({ core, radius } = strokeShape(record));
+        else if (type === 'POUR' && validPourIds.has(id)) ({ core, radius } = validPourIds.get(id));
         else if (regions.has(type)) ({ core, radius } = regionShape(record));
         else throw new Error('不支持的铜层图元');
       } else {
