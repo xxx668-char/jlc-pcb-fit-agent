@@ -237,3 +237,61 @@ body { background: #12151c; color: #e2e8f0; }
 .ext-tabs { border-color: #2c3446; background: #1e2330; }
 .ext-tab { color: #94a3b8; }
 .ext-tab.active { color: #60a5fa; border-bottom-color: #1890ff; }
+
+:root { color-scheme: dark; --subtle: #161e2a; }
+.ext-header { height: auto; min-height: 56px; padding: 10px 12px; }
+.ext-header, .ext-actions, .card-head, .head-left, .ext-tabs, .cad-hud-row, .cad-legend, .cad-hud-right { flex-wrap: wrap; }
+.ext-actions { gap: 5px; }
+.card, .grid-2 > *, .grid-3 > *, .ext-main, .metrics-bar, .copilot-output { min-width: 0; overflow-wrap: anywhere; }
+.ext-tab-body { background: var(--surface); }
+.copilot-main, .ext-main { grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); }
+.copilot-output { padding: 18px; gap: 16px; }
+.copilot-body { gap: 13px; padding: 12px; }
+.copilot-body .field-group { gap: 8px; }
+.copilot-textarea { line-height: 1.6; resize: vertical; min-height: 84px; }
+.btn-primary { background: #1768cd; }
+#btnStopAgent { color: #ffd183; }
+#btnModelSettings { color: #aad6ff; }
+.pill.warn, .pill.rollback { color: #ffdc90; background: #433325; }
+.check-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: #b3c7df; }
+.toast { max-width: 90vw; overflow-wrap: anywhere; }
+@media (max-width: 940px) {
+  .ext-actions { width: 100%; }
+  .ext-header { gap: 6px; }
+  .metrics-bar { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 700px) {
+  .ext-shell { height: auto; min-height: 100vh; }
+  .copilot-main, .ext-main { grid-template-columns: minmax(0, 1fr); }
+  .copilot-main { overflow: visible; }
+  .cad-box { min-height: 360px; }
+}
+
+.server-settings summary { color: #92c6ff; cursor: pointer; font-size: 12px; }
+.server-row { margin-top: 8px; }
+.server-row input { min-width: 0; }
+.server-row button { white-space: nowrap; }
+.copilot-body { gap: 10px; }
+.copilot-body .field-group { gap: 6px; }
+#btnRunCopilotAgent, #btnStopAgent { position: sticky; bottom: 0; }
+[hidden]{display:none!important}
+.binding,.ask-row{display:flex;gap:6px;flex-wrap:wrap}
+#liveState{color:#8fc8ff;display:block;font-size:12px;line-height:1.55;overflow-wrap:anywhere;width:100%}
+.copilot-body summary{font-size:12px;cursor:pointer;color:#a9d3ff;margin-bottom:4px}
+#nativePaths label{display:grid;gap:6px;margin-top:6px}
+@media(max-width:520px){
+  html,body{height:auto;overflow-y:auto}
+  .ext-shell,.copilot-main.active,.copilot-body,.copilot-output,.copilot-left,.copilot-right{height:auto;overflow:visible;min-height:0}
+  .ext-header{background:#173e71;padding:8px 10px}
+  .ext-brand,.ext-actions button:not(#btnModelSettings):not(#btnRunDrc){display:none}
+  .ext-actions{gap:4px}
+  .ext-actions button,.mode-btn{padding:5px;font-size:11px}
+  .copilot-main.active{display:flex;flex-direction:column;padding:5px;gap:5px}
+  .copilot-body{gap:7px}
+  .copilot-output{padding:10px}
+  .grid-2{grid-template-columns:minmax(0,1fr)}
+  .ext-main.active{grid-template-columns:minmax(0,1fr)}
+  .copilot-body input,.copilot-body textarea,.copilot-body select{min-width:0;max-width:100%;width:100%}
+  .copilot-body input[type=checkbox]{width:auto}
+  .server-row,.model-line{flex-wrap:wrap}
+}

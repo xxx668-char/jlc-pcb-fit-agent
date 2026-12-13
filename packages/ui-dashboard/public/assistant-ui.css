@@ -1,0 +1,49 @@
+/* Shared dashboard and EDA panel controls */
+#modelSettings {
+  color-scheme: dark;
+  background: #191f2a;
+  color: #e8eef7;
+  border: 1px solid #414f63;
+  border-radius: 12px;
+  padding: 0;
+  width: min(460px, 94vw);
+  max-height: 92dvh;
+  box-shadow: 0 22px 64px #0008;
+}
+#modelSettings::backdrop { background: #030813bb; }
+#modelForm, #modelFields:not([hidden]) { display: grid; gap: 14px; min-width: 0; }
+#modelForm { padding: 20px; grid-template-columns: minmax(0, 1fr); }
+#modelForm header, #modelForm footer, .model-line { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+#modelForm h2 { margin: 0; font-size: 16px; }
+#modelForm footer { justify-content: flex-end; }
+#modelForm label { display: grid; gap: 6px; font-size: 13px; color: #c4cfdf; min-width: 0; }
+#modelForm input, #modelForm select {
+  box-sizing: border-box; min-width: 0; width: 100%; background: #0e141e; border: 1px solid #39465a;
+  border-radius: 6px; color: #f1f5f9; padding: 8px; font: inherit;
+}
+#modelForm .btn { padding: 8px 12px; }
+#modelForm p, #modelForm output { font-size: 12px; color: #afbdd1; margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
+#modelForm output { color: #8dcaff; }
+#modelForm output:empty { display: none; }
+.model-line { align-items: flex-end; }
+.model-line label { flex: 1; }
+#modelName { max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: #85c6ff; }
+.assistant-result { flex: none; min-width: 0; overflow-wrap: anywhere; line-height: 1.65; font-size: 13px; }
+.assistant-result header { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; margin-bottom: 9px; }
+.assistant-result strong { color: #94caff; font-size: 12px; }
+.result-status { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #293444; color: #c8d5e6; }
+.result-status.warn, .safety-note { color: #ffd383; }
+.result-status.pass { color: #6ee7b7; background: #15362e; }
+.result-status.fail { color: #fda4af; background: #412332; }
+.answer, .hash, .trace-line { white-space: pre-wrap; }
+.answer { margin-bottom: 7px; }
+.safety-note { font-size: 12px; margin-bottom: 6px; }
+.measurement { color: #b6c6d9; font-variant-numeric: tabular-nums; font-size: 12px; }
+.result-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.result-actions .btn { white-space: normal; text-align: left; line-height: 1.5; border-color: #38516b; background: #1e3044; color: #c6e5ff; }
+.result-actions .btn:hover { background: #254366; }
+.assistant-result details { border-top: 1px solid #303b4b; margin-top: 11px; padding-top: 7px; font-size: 12px; color: #a5b6cb; }
+.assistant-result summary { cursor: pointer; }
+.hash, .trace-line { font: 11px/1.55 var(--mono); margin: 9px 0; }
+:focus-visible, #modelForm :focus-visible { outline: 2px solid #67b6ff; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }

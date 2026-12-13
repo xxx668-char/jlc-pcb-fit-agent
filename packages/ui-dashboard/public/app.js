@@ -1,3 +1,6 @@
+import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from './assistant-ui.js';
+import {versions,changes} from './versions.js';
+import {createStudio} from './studio.js';
 const $ = (id) => document.getElementById(id);
 const svg = $('cadSvg');
 const MM_PER_MIL = 0.0254;
@@ -76,6 +79,22 @@ function selectedSessionId() {
   return sel && !sel.classList.contains('hidden') && sel.value ? sel.value : undefined;
 }
 
+const revisionUI=versions({state,post:postJson,apply:applyPayload,toast:showToast});
+$('diffToggle').onclick=()=>{state.diff=!state.diff;$('diffToggle').classList.toggle('selected',state.diff);renderCad(false)};
+const studio=createStudio({state,svg,draw:()=>renderCad(false),active:getActiveAnalysis,scene:getActivePcbScene,
+  focus:focusOnPoint,props:()=>{renderSelectedProps();if(state.selectedPrim)activateSubTab('props');},mode:setToolMode,
+  point:clientToSvg,toast:showToast,download:downloadFile,
+  async commit(gesture,expectedSha256,expectedCaseSha256){
+    if($('agentTask').hasAttribute('aria-busy') || $('btnRunAgent').disabled)return;
+    const entry=$('agentTask'),saved=entry.value;
+    const message=gesture.edge?'确认内缩'+({left:'左',right:'右',top:'上',bottom:'下'})[gesture.edge]+'边 '+gesture.amountMm+' mm':'确认移孔 '+gesture.holeId+' → ('+gesture.targetXyMm.join(', ')+') mm';
+    entry.value=message;
+    const request={gesture,expectedSha256,expectedCaseSha256};
+    state.confirmed=request;
+    try{await sendMessage();}finally{state.confirmed=null;if(entry.value===message)entry.value=saved;}
+  }
+});
+
 // Primary view tabs
 document.querySelectorAll('.nav-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -102,6 +121,7 @@ document.querySelectorAll('#compareToggle .seg-btn').forEach((btn) => {
     document.querySelectorAll('#compareToggle .seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.stage = btn.dataset.stage;
+    studio.reset();
     state.selectedPrim = null;
     renderCad(false);
     renderVerdict();
@@ -110,13 +130,13 @@ document.querySelectorAll('#compareToggle .seg-btn').forEach((btn) => {
 });
 
 // Layer checkboxes
-['layerTop', 'layerBottom', 'layerPads', 'layerSilk', 'layerOutline', 'layerCavity', 'layerBaseline', 'layerAlerts'].forEach(
+['layerTop', 'layerBottom', 'layerInner', 'layerPads', 'layerSilk', 'layerOutline', 'layerCavity', 'layerBaseline', 'layerAlerts'].forEach(
   (id) => {
     $(id).addEventListener('change', () => renderCad(false));
   }
 );
 $('btnResetLayers').addEventListener('click', () => {
-  ['layerTop', 'layerBottom', 'layerPads', 'layerSilk', 'layerOutline', 'layerCavity', 'layerBaseline', 'layerAlerts'].forEach(
+  ['layerTop', 'layerBottom', 'layerInner', 'layerPads', 'layerSilk', 'layerOutline', 'layerCavity', 'layerBaseline', 'layerAlerts'].forEach(
     (id) => {
       $(id).checked = true;
     }
@@ -150,7 +170,7 @@ $('btnClearRuler').addEventListener('click', () => {
 function updateScaleBar() {
   const rect = svg.getBoundingClientRect();
   if (!rect.width || !state.viewBox.w) return;
-  const pxPerMm = rect.width / state.viewBox.w;
+  const pxPerMm = svg.getScreenCTM()?.a || rect.width / state.viewBox.w;
   const steps = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
   let chosen = steps[0];
   for (const s of steps) {
@@ -165,6 +185,7 @@ function applyViewBox() {
   const { x, y, w, h } = state.viewBox;
   svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
   updateScaleBar();
+  positionCallouts();
 }
 
 function zoomBy(factor, cx = null, cy = null) {
@@ -195,15 +216,70 @@ function focusOnPoint(xy) {
 }
 
 function clientToSvg(evt) {
-  const rect = svg.getBoundingClientRect();
-  if (!rect.width || !rect.height) return { x: 0, y: 0 };
-  const rx = (evt.clientX - rect.left) / rect.width;
-  const ry = (evt.clientY - rect.top) / rect.height;
-  return {
-    x: state.viewBox.x + rx * state.viewBox.w,
-    y: state.viewBox.y + ry * state.viewBox.h,
-  };
+  return new DOMPoint(evt.clientX, evt.clientY).matrixTransform(svg.getScreenCTM().inverse());
 }
+
+const inner = (id) => id >= 15 && id <= 46;
+const innerColor = (id) => id === 15 ? '#bb86ff' : id === 16 ? '#38cbb1' : '#dda5ee';
+function showInnerLegend(scene) {
+  const nets = new Map();
+  for (const item of [...scene.regions, ...scene.tracks, ...scene.pads]) {
+    if (!inner(item.layerId)) continue;
+    if (!nets.has(item.layerId)) nets.set(item.layerId, new Set());
+    if (item.netName) nets.get(item.layerId).add(item.netName);
+  }
+  const legend = $('innerLegend');
+  legend.replaceChildren();
+  for (const [id, names] of [...nets].sort(([a], [b]) => a - b)) {
+    const label = document.createElement('span');
+    label.dataset.layer=id;
+    label.style.setProperty('--plane', innerColor(id));
+    label.textContent = 'INNER_' + (id - 14) + (names.size ? ' (' + [...names].join(', ') + ')' : '');
+    legend.append(label);
+    LAYER_NAMES[id] = label.textContent;
+  }
+  $('layerInner').disabled = !nets.size;
+  legend.classList.toggle('muted', !$('layerInner').checked);
+}
+
+// Place labels in screen pixels so they stay legible as the PCB is zoomed.
+const callouts = document.createElement('div');
+callouts.className = 'callouts';
+svg.after(callouts);
+function positionCallouts() {
+  const matrix = svg.getScreenCTM();
+  if (!matrix || !callouts.children.length) return;
+  const box = callouts.getBoundingClientRect();
+  const occupied = [];
+  const top = Math.max(8, ...[$('dimHud'), $('rulerHud')].map(el => el.getBoundingClientRect().bottom - box.top + 6));
+  const bottom = document.querySelector('.cad-statusbar').getBoundingClientRect().top - box.top - 5;
+  for (const label of callouts.children) {
+    const { x, y } = new DOMPoint(+label.dataset.x, -label.dataset.y).matrixTransform(matrix);
+    const px = x - box.left, py = y - box.top;
+    label.style.visibility = 'hidden';
+    if (px < 0 || px > box.width || py < 0 || py > box.height) continue;
+    const w = label.offsetWidth, h = label.offsetHeight;
+    const left = Math.max(6, Math.min(px - w / 2, box.width - w - 6));
+    for (let i = 0; i < 12; i++) {
+      const gap = 18 + Math.floor(i / 2) * (h + 5);
+      const t = i % 2 ? py + gap : py - gap - h;
+      if (t < top || t + h > bottom || occupied.some(r =>
+        left < r.right + 4 && left + w + 4 > r.left && t < r.bottom + 4 && t + h + 4 > r.top)) continue;
+      occupied.push({ left, top: t, right: left + w, bottom: t + h });
+      Object.assign(label.style, { left: left + 'px', top: t + 'px', visibility: 'visible' });
+      break;
+    }
+  }
+}
+function annotate(x, y, text, color) {
+  const label = document.createElement('span');
+  label.dataset.x = x;
+  label.dataset.y = y;
+  label.textContent = text;
+  label.style.color = color;
+  callouts.append(label);
+}
+new ResizeObserver(() => { updateScaleBar(); positionCallouts(); }).observe(svg);
 
 svg.addEventListener('wheel', (evt) => {
   evt.preventDefault();
@@ -212,9 +288,10 @@ svg.addEventListener('wheel', (evt) => {
 });
 
 svg.addEventListener('pointerdown', (evt) => {
-  if (state.toolMode === 'ruler') {
+  if(studio.down(evt))return;
+  if (evt.button===0&&state.toolMode === 'ruler') {
     const pt = clientToSvg(evt);
-    const plotPt = [pt.x, -pt.y];
+    const plotPt = studio.snapped([pt.x, -pt.y],false);
     if (state.rulerPoints.length >= 2) state.rulerPoints = [plotPt];
     else state.rulerPoints.push(plotPt);
     $('btnClearRuler').classList.remove('hidden');
@@ -232,6 +309,7 @@ svg.addEventListener('pointerdown', (evt) => {
     renderCad(false);
     return;
   }
+  state.pickKey = evt.target.closest?.('[data-prim-key]')?.dataset.primKey;
   state.dragging = true;
   state.dragMoved = false;
   state.dragStart = { clientX: evt.clientX, clientY: evt.clientY, vb: { ...state.viewBox } };
@@ -239,16 +317,13 @@ svg.addEventListener('pointerdown', (evt) => {
 });
 
 svg.addEventListener('pointermove', (evt) => {
-  const pt = clientToSvg(evt);
-  const mmX = pt.x;
-  const mmY = -pt.y;
-  $('cursorCoords').textContent = `X: ${mmX.toFixed(3)} mm (${(mmX / MM_PER_MIL).toFixed(1)} mil) · Y: ${mmY.toFixed(3)} mm (${(mmY / MM_PER_MIL).toFixed(1)} mil)`;
+  studio.move(evt);
   if (!state.dragging || !state.dragStart) return;
   const movePx = Math.hypot(evt.clientX - state.dragStart.clientX, evt.clientY - state.dragStart.clientY);
   if (movePx > 3) state.dragMoved = true;
-  const rect = svg.getBoundingClientRect();
-  const dx = ((evt.clientX - state.dragStart.clientX) / rect.width) * state.dragStart.vb.w;
-  const dy = ((evt.clientY - state.dragStart.clientY) / rect.height) * state.dragStart.vb.h;
+  const scale=svg.getScreenCTM().a;
+  const dx=(evt.clientX-state.dragStart.clientX)/scale;
+  const dy=(evt.clientY-state.dragStart.clientY)/scale;
   state.viewBox = {
     x: state.dragStart.vb.x - dx,
     y: state.dragStart.vb.y - dy,
@@ -259,21 +334,9 @@ svg.addEventListener('pointermove', (evt) => {
 });
 
 svg.addEventListener('pointerup', (evt) => {
-  const wasClick = state.dragging && !state.dragMoved;
   state.dragging = false;
   state.dragStart = null;
-  if (wasClick && state.toolMode === 'select') {
-    const target = evt.target?.closest?.('[data-prim-key]');
-    if (target) {
-      const prim = state.primIndex.get(target.dataset.primKey);
-      if (prim) {
-        state.selectedPrim = prim;
-        renderCad(false);
-        renderSelectedProps();
-        activateSubTab('props');
-      }
-    }
-  }
+  studio.up(evt);
 });
 
 window.addEventListener('resize', updateScaleBar);
@@ -333,9 +396,11 @@ function computeFitBox(plot, scene) {
 }
 
 function renderCad(resetZoom = false) {
+  callouts.replaceChildren();
   const active = getActiveAnalysis();
-  const plot = active?.plot;
-  const scene = getActivePcbScene();
+  const plot = studio.getPlot();
+  const scene = studio.current();
+  showInnerLegend(scene ?? { regions: [], tracks: [], pads: [] });
   if (!plot && !scene) {
     $('cadEmpty').classList.remove('hidden');
     $('dimHud').classList.add('hidden');
@@ -356,12 +421,13 @@ function renderCad(resetZoom = false) {
   const candDim = active?.result?.candidate?.outline_size_mm;
   const beforeDim = state.payload?.beforeAnalysis?.result?.candidate?.outline_size_mm;
   if (baseDim && candDim) {
-    let text = `旧板 ${baseDim[0]}×${baseDim[1]} mm → 新板 ${candDim[0]}×${candDim[1]} mm`;
+    let text = `旧板 ${dimensions(baseDim)} mm → 新板 ${dimensions(candDim)} mm`;
     if (state.payload?.afterAnalysis && state.stage === 'after' && beforeDim) {
       const dw = Number((beforeDim[0] - candDim[0]).toFixed(3));
       const dh = Number((beforeDim[1] - candDim[1]).toFixed(3));
       if (Math.abs(dw) > 0.001 || Math.abs(dh) > 0.001) {
-        text += `  |  已安全内缩 ΔW=${dw}mm ΔH=${dh}mm`;
+        if (dw) text += ` · 宽度减少 ${dw} mm`;
+        if (dh) text += ` · 高度减少 ${dh} mm`;
       }
     }
     $('dimHud').textContent = text;
@@ -419,11 +485,13 @@ function renderCad(resetZoom = false) {
   }
 
   // 3. Bottom Layer Copper Regions & Tracks (#3b82f6)
-  if ($('layerBottom').checked && scene) {
+  if ($('layerBottom').checked && scene && studio.visible(2)) {
     for (const r of scene.regions ?? []) {
       if (r.layerId !== 2) continue;
       for (const ring of r.rings ?? []) {
-        out.push(`<path d="${pointsToPath(ring)}" fill="rgba(59,130,246,0.24)" stroke="#3b82f6" stroke-width="${sw * 0.5}" />`);
+        const key='region:'+r.id;
+        state.primIndex.set(key,{kind:'region', ...r,points:r.rings[0]});
+        out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(ring)}" fill="rgba(59,130,246,0.24)" stroke="#3b82f6" stroke-width="${sw * 0.5}" />`);
       }
     }
     for (const tr of scene.tracks ?? []) {
@@ -438,30 +506,31 @@ function renderCad(resetZoom = false) {
     }
   }
 
-  // 4. Top Layer Copper Regions & Tracks (#ff3333)
-  if ($('layerTop').checked && scene) {
-    for (const r of scene.regions ?? []) {
-      if (r.layerId !== 1 && !(r.layerId >= 15 && r.layerId <= 46)) continue;
-      const col = r.layerId === 1 ? '#ff3333' : '#a855f7';
-      for (const ring of r.rings ?? []) {
-        out.push(`<path d="${pointsToPath(ring)}" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="${sw * 0.5}" />`);
-      }
+  // Top and inner layers have independent visibility and colors.
+  const visible = (id) => studio.visible(id) && (id === 1 ? $('layerTop').checked : inner(id) && $('layerInner').checked);
+  for (const r of scene?.regions ?? []) {
+    if (!visible(r.layerId)) continue;
+    const col = inner(r.layerId) ? innerColor(r.layerId) : '#ff3333';
+    const key = 'region:' + r.id;
+    state.primIndex.set(key, { kind: 'region', ...r, points: r.rings[0] });
+    for (const ring of r.rings) {
+      out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${r.layerId}" d="${pointsToPath(ring)}" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="${sw * 0.5}" />`);
     }
-    for (const tr of scene.tracks ?? []) {
-      if (tr.layerId !== 1 && !(tr.layerId >= 15 && tr.layerId <= 46)) continue;
-      const key = `track:${tr.id}`;
-      state.primIndex.set(key, { kind: 'track', ...tr });
-      const strokeW = Math.max(tr.widthMm || sw, sw * 0.95);
-      const col = tr.isConflict ? '#fbbf24' : tr.layerId === 1 ? '#ff3333' : '#a855f7';
-      out.push(
-        `<path class="pickable" data-prim-key="${escapeHtml(key)}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" opacity="0.94" />`
-      );
-    }
+  }
+  for (const tr of scene?.tracks ?? []) {
+    if (!visible(tr.layerId)) continue;
+    const key = 'track:' + tr.id;
+    state.primIndex.set(key, { kind: 'track', ...tr });
+    const strokeW = Math.max(tr.widthMm || sw, sw * 0.95);
+    const col = tr.isConflict ? '#fbbf24' : inner(tr.layerId) ? innerColor(tr.layerId) : '#ff3333';
+    out.push(`<path class="pickable" data-prim-key="${escapeHtml(key)}" data-layer="${tr.layerId}" d="${pointsToPath(tr.points, false)}" fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" opacity="0.94" />`);
   }
 
   // 5. Pads & Vias (JLCEDA Red/Blue SMD + Gold/Silver Multi-Layer + Dark Drill)
   if ($('layerPads').checked && scene) {
     for (const p of scene.pads ?? []) {
+      if (!studio.visible(p.layerId) || (inner(p.layerId) && !$('layerInner').checked)
+        || (p.layerId===1&&!$('layerTop').checked)||(p.layerId===2&&!$('layerBottom').checked)) continue;
       const key = `pad:${p.id}`;
       state.primIndex.set(key, { kind: 'pad', ...p });
       const [x, y] = p.xy;
@@ -526,6 +595,9 @@ function renderCad(resetZoom = false) {
   }
 
   // 7. Candidate BoardOutline (#ff00ff JLCEDA Magenta) + Interference Hatch
+  if ($('layerOutline').checked && !plot?.candidate?.length) {
+    for (const o of scene?.outlines ?? []) out.push(`<path d="${pointsToPath(o.points, false)}" fill="none" stroke="#ff00ff" stroke-width="${sw * 1.4}" />`);
+  }
   if ($('layerOutline').checked && plot?.candidate?.length) {
     const activeCav =
       (active?.result?.cavity_checks ?? []).find((c) => c.z_mm === state.activeZ) ??
@@ -565,10 +637,7 @@ function renderCad(resetZoom = false) {
           );
           if (t.offset_mm != null) {
             const mx = (tx + cx) / 2;
-            const my = -(ty + cy) / 2 - sw * 3.5;
-            out.push(
-              `<text x="${mx}" y="${my}" fill="#fda4af" font-size="${fontSize * 0.9}" font-family="var(--mono)" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#0a0d12" stroke-width="${sw * 1.4}">Δ ${t.offset_mm}mm</text>`
-            );
+            annotate(mx, (ty + cy) / 2, 'Δ ' + (+t.offset_mm.toFixed(4)) + ' mm', '#fda4af');
           }
         }
       }
@@ -576,12 +645,12 @@ function renderCad(resetZoom = false) {
 
     // Copper conflicts
     for (const cf of scene?.conflicts ?? []) {
-      if (!cf.xy) continue;
+      if (!cf.xy || (inner(cf.layerId) && !$('layerInner').checked)) continue;
+      annotate(...cf.xy, '⚠ ' + (cf.netName || cf.id) + (cf.distance_mm != null ? '  ' + cf.distance_mm + ' mm' : ''), '#fde68a');
       const [cx, cy] = cf.xy;
       out.push(
         `<g class="pulse-halo" pointer-events="none">` +
           `<circle cx="${cx}" cy="${-cy}" r="${sw * 6.5}" fill="rgba(245,158,11,0.16)" stroke="#fbbf24" stroke-width="${sw * 1.4}" />` +
-          `<text x="${cx}" y="${-cy - sw * 8}" fill="#fde68a" font-size="${fontSize * 0.92}" font-family="var(--mono)" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#0a0d12" stroke-width="${sw * 1.5}">⚡ ${escapeHtml(cf.netName || cf.id)}${cf.distance_mm != null ? ` (${cf.distance_mm}mm)` : ''}</text>` +
           `</g>`
       );
     }
@@ -589,18 +658,18 @@ function renderCad(resetZoom = false) {
     // Net-changed pads (e.g., BT1.2: GND -> CELL_MID)
     for (const p of scene?.pads ?? []) {
       if (!p.netChanged) continue;
+      annotate(...p.xy, p.pinName + '  ' + p.netChanged.before + ' → ' + p.netChanged.after, '#fda4af');
       const [px, py] = p.xy;
       out.push(
         `<g class="pulse-halo" pointer-events="none">` +
           `<circle cx="${px}" cy="${-py}" r="${Math.max(p.widthMm, p.heightMm) * 0.9}" fill="rgba(244,63,94,0.18)" stroke="#f43f5e" stroke-width="${sw * 1.5}" />` +
-          `<text x="${px}" y="${-py - Math.max(p.heightMm, sw * 8)}" fill="#fda4af" font-size="${fontSize * 0.95}" font-family="var(--mono)" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#0a0d12" stroke-width="${sw * 1.6}">⚡ ${escapeHtml(p.pinName)}: ${escapeHtml(p.netChanged.before)} → ${escapeHtml(p.netChanged.after)}</text>` +
           `</g>`
       );
     }
   }
 
   // 9. Selected Primitive Highlight
-  if (state.selectedPrim) {
+  if (state.selectedPrim && (!inner(state.selectedPrim.layerId) || $('layerInner').checked)) {
     const sp = state.selectedPrim;
     if (sp.points?.length) {
       out.push(
@@ -644,7 +713,9 @@ function renderCad(resetZoom = false) {
     }
   }
 
-  svg.innerHTML = out.join('');
+  svg.innerHTML = out.join('')+(state.diff?changes(state.payload):'');
+  studio.render();
+  positionCallouts();
 }
 
 // Slice strip
@@ -668,9 +739,10 @@ function renderSliceStrip() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `slice-pill ${c.status === 'fail' ? 'fail' : 'pass'}${c.z_mm === state.activeZ ? ' active' : ''}`;
-    btn.textContent = `Z=${c.z_mm}mm · 余量 ${c.candidate?.clearance_mm ?? '—'}mm (${c.status.toUpperCase()})`;
+    btn.textContent = `Z=${c.z_mm}mm · 余量 ${c.candidate?.clearance_mm ?? '—'}mm (${c.status === 'pass' ? '通过' : '需复核'})`;
     btn.addEventListener('click', () => {
       state.activeZ = c.z_mm;
+      studio.sync();
       renderSliceStrip();
       renderVerdict();
       renderCad(false);
@@ -692,26 +764,25 @@ function renderVerdict() {
   const p = state.payload;
   const active = getActiveAnalysis();
   const res = active?.result;
-  if (!p || !res) return;
-
-  const isPendingDrc = p.finalStatus === 'unknown' && p.repair?.committed === true;
-  const card = $('verdictCard');
-  const map = {
-    pass: { cls: 'pass', pill: 'PASS · 验收通过', headline: '板壳余量、定位孔与焊盘锁网全项通过' },
-    repaired: { cls: 'pass', pill: 'REPAIRED · 安全修复', headline: '已在隔离副本完成机械修补并通过门禁' },
-    blocked: { cls: 'warn', pill: 'BLOCKED · 高风险拦截', headline: '检测到涉铜/器件冲突，已保护源码并输出 ECO' },
-    rolled_back: { cls: 'rollback', pill: 'ROLLED BACK · 原子回滚', headline: '门禁复验未通过，副本已恢复至改前 SHA-256' },
-    fail: { cls: 'fail', pill: 'FAIL · 验收不通过', headline: '检测到板壳干涉、孔位偏移或锁网变动' },
-    unknown: isPendingDrc
-      ? { cls: 'warn', pill: '待终验 DRC (2/3 已过)', headline: '隔离副本已修好并通过格式与几何门禁，待跑真机 PCB_Drc' }
-      : { cls: 'warn', pill: 'UNKNOWN · 待复核', headline: p.summary || '请人工复核关键约束项' },
-  };
-  const meta = map[p.finalStatus] || map.unknown;
-  card.className = `verdict-card ${meta.cls}`;
-  $('verdictLabel').textContent = meta.pill;
-  $('verdictHeadline').textContent = meta.headline;
-  $('verdictDuration').textContent = p.durationMs != null ? `${p.durationMs} ms` : '— ms';
-
+  if (!p) return;
+  const [tone, status, note] = verdict(p);
+  $('verdictCard').className = 'verdict-card ' + tone;
+  $('verdictLabel').textContent = status;
+  $('verdictHeadline').textContent = note;
+  $('verdictDuration').textContent = p.durationMs != null ? p.durationMs + ' ms' : '';
+  if (!res) {
+    for (const id of ['kpiClearance', 'kpiOutside', 'kpiHoleOffset', 'kpiPadNet']) $(id).textContent = '—';
+    for (const n of [1, 2, 3]) setGate(n, '', '未检查', '只读查看');
+    if(p.electrical){
+      const gates=p.repair?.gates??{};
+      for(const [index,key] of [[1,'format'],[3,'drc']]){
+        const g=gates[key];
+        setGate(index,g?(g.passed?'pass':'fail'):'',g?(g.passed?'通过':'未通过'):'未执行',g?.afterTotal!=null?g.beforeTotal+' → '+g.afterTotal+' 项':'仅修改副本');
+      }
+      setGate(2,'','未检查','未提供外壳，单独核对 PCB 净距');
+    }
+    return;
+  }
   const cavs = res.cavity_checks ?? [];
   const selectedCav = cavs.find((c) => c.z_mm === state.activeZ) ?? cavs[0];
   $('kpiClearance').textContent = selectedCav?.candidate?.clearance_mm != null ? `${selectedCav.candidate.clearance_mm} mm` : '—';
@@ -721,58 +792,20 @@ function renderVerdict() {
     .flatMap((h) => h.measurements ?? [])
     .map((m) => m.offset_mm)
     .filter((v) => typeof v === 'number');
-  $('kpiHoleOffset').textContent = offsets.length ? `${Math.max(...offsets)} mm` : '—';
+  $('kpiHoleOffset').textContent = offsets.length ? `${+Math.max(...offsets).toFixed(4)} mm` : '—';
   $('kpiPadNet').textContent = res.pad_net_check ? `${res.pad_net_check.changes?.length ?? 0} 处变动` : '未启用';
 
-  // Gates
-  const g = p.repair?.gates;
-  if (g) {
-    if (g.format) {
-      setGate(1, g.format.passed ? 'pass' : 'fail', g.format.passed ? 'PASS' : 'FAIL',
-        `Error=${g.format.afterSummary?.error ?? 0} · 新增=${g.format.addedErrors ?? 0}`);
-    } else {
-      setGate(1, 'warn', 'SKIP', '预检阶段已拦截，未改写文件');
-    }
-    if (g.geometry) {
-      setGate(2, g.geometry.passed ? 'pass' : 'fail', g.geometry.passed ? 'PASS' : 'FAIL',
-        `几何 ${String(g.geometry.status || '').toUpperCase()} · 锁网变 ${res.pad_net_check?.changes?.length ?? 0}`);
-    } else {
-      setGate(2, res.status === 'pass' ? 'pass' : 'fail', res.status.toUpperCase(), '基于原始候选工程判定');
-    }
-    if (g.drc) {
-      const skipped = g.drc.skipped;
-      setGate(3, skipped ? 'warn' : g.drc.passed ? 'pass' : 'fail',
-        skipped ? '待终验' : g.drc.passed ? 'PASS' : 'ROLLBACK',
-        skipped ? '未勾选真机 PCB_Drc（可左栏一键补跑）' : g.drc.passed ? '真机 PCB_Drc 新增 0 违例' : `新增 ${g.drc.addedViolations ?? 1} 违例已回滚`);
-    } else {
-      setGate(3, 'warn', 'SKIP', '未进入改后 DRC 阶段');
-    }
-  } else {
-    setGate(1, 'pass', 'READ-ONLY', '只读检测未修改源码');
-    setGate(2, res.status === 'pass' ? 'pass' : 'fail', res.status.toUpperCase(), '多截面几何与锁网核验');
-    setGate(3, 'warn', 'N/A', '纯分析场景未触发修补');
-  }
-
-  // SHA Proof
-  const shaCard = $('shaProofCard');
-  if (p.repair?.beforeSha256) {
-    shaCard.classList.remove('hidden');
-    $('shaBefore').textContent = p.repair.beforeSha256;
-    const afterSha = p.repair.restoredSha256 || p.repair.afterSha256 || p.repair.beforeSha256;
-    $('shaAfter').textContent = afterSha;
-    if (p.repair.rolledBack) {
-      $('shaAfterLabel').textContent = '回滚';
-      $('shaMatchBadge').textContent = afterSha === p.repair.beforeSha256 ? 'SHA-256 100% 还原' : '校验异常';
-    } else if (!p.repair.committed) {
-      $('shaAfterLabel').textContent = '源码';
-      $('shaMatchBadge').textContent = '源码 0 改动';
-    } else {
-      $('shaAfterLabel').textContent = '副本';
-      $('shaMatchBadge').textContent = '已安全写入隔离副本';
-    }
-  } else {
-    shaCard.classList.add('hidden');
-  }
+  const gates = p.repair?.gates;
+  const format = gates?.format, geometry = gates?.geometry, drc = gates?.drc;
+  const badge = (passed) => passed ? '通过' : '未通过';
+  if (format) setGate(1, format.passed ? 'pass' : 'fail', badge(format.passed),
+    format.passed ? '没有新增格式问题' : '请核对文件内容');
+  else setGate(1, '', '未检查', '未写入文件');
+  const checked = geometry ? geometry.passed : res.status === 'pass';
+  setGate(2, checked ? 'pass' : 'warn', !geometry && res.status === 'unknown' ? '待复核' : badge(checked),
+    checked ? '符合所选规则' : '请查看待处理问题');
+  if (!drc || drc.skipped) setGate(3, drc ? 'warn' : '', '未检查', drc ? '请在嘉立创中检查副本' : '本次未执行 DRC');
+  else setGate(3, drc.passed ? 'pass' : 'fail', badge(drc.passed), drc.passed ? '未新增违规项' : '副本已恢复原样');
 }
 
 // Live JLCEDA Pro Locate helper
@@ -806,7 +839,7 @@ function renderEcoList() {
   $('ecoCount').textContent = String(items.length);
   const el = $('ecoList');
   if (!items.length) {
-    el.innerHTML = '<div class="empty-msg">当前无待处理的人工 ECO 冲突项，所有检查均满足约束。</div>';
+    el.innerHTML = '<div class="empty-msg">暂无待处理问题。</div>';
     return;
   }
   el.innerHTML = '';
@@ -821,37 +854,22 @@ function renderEcoList() {
       const matchedCf = (scene.conflicts ?? []).find((c) => c.id === item.primitiveId);
       focusXy = matchedPad?.xy ?? matchedCf?.xy ?? null;
     }
-    const cleanPrimId =
-      item.primitiveId && !String(item.primitiveId).includes('OUTLINE') && !String(item.primitiveId).includes('.')
-        ? item.primitiveId
-        : null;
-    const cleanNet =
-      item.netName && item.netName !== '-' && item.netName !== '(无网络)'
-        ? String(item.netName).split('→').at(-1).trim()
-        : '';
-
     card.innerHTML = `
       <div class="eco-head">
-        <span>${escapeHtml(item.category || '人工复核项')}</span>
+        <span>${escapeHtml(issueName(item))}</span>
         <span class="eco-net">${escapeHtml(item.netName || '-')}</span>
       </div>
-      <div class="eco-meta">图元: ${escapeHtml(item.primitiveId || '-')} · 层: ${escapeHtml(LAYER_NAMES[item.layerId] || item.layerId || '-')}</div>
-      <div class="eco-msg">${escapeHtml(item.message || '')}</div>
-      <div class="eco-act">${escapeHtml(item.action || '')}</div>
+      <div class="eco-meta">${escapeHtml(LAYER_NAMES[item.layerId]?.split(' ')[0] || '')}</div>
+      <div class="eco-msg">${escapeHtml(plain(item.message))}</div>
+      <div class="eco-act">${escapeHtml(plain(item.action))}</div>
       <div class="eco-btns">
         ${focusXy ? `<button type="button" class="icon-btn btn-eco-focus">🔍 画布聚焦</button>` : ''}
-        <button type="button" class="icon-btn btn-eco-eda">🎯 在嘉立创选中修线</button>
+        <button type="button" class="icon-btn btn-eco-eda">🎯 在嘉立创选中问题位置</button>
       </div>
     `;
     const btnFocus = card.querySelector('.btn-eco-focus');
     if (btnFocus) btnFocus.addEventListener('click', () => focusOnPoint(focusXy));
-    card.querySelector('.btn-eco-eda').addEventListener('click', () =>
-      locateInJlcEda({
-        primitiveIds: cleanPrimId ? [cleanPrimId] : [],
-        netName: cleanNet,
-        markers: state.payload?.markers ?? [],
-      })
-    );
+    card.querySelector('.btn-eco-eda').onclick = () => locateInJlcEda(targetFor(item, state.payload));
     el.appendChild(card);
   }
 }
@@ -862,11 +880,11 @@ function renderSelectedProps() {
   const p = state.selectedPrim;
   if (!p) {
     box.innerHTML =
-      '<div class="empty-msg">在中间画布点击任意铜线、焊盘、过孔或器件，即可查看其嘉立创图元属性并一键同步到真机画布选中。</div>';
+      '<div class="empty-msg">点击画布上的走线、焊盘、过孔或器件，查看属性。</div>';
     return;
   }
   const rows = [
-    ['图元类型', p.kind.toUpperCase()],
+    ['图元类型', ({ pad: '焊盘', track: '走线', via: '过孔', component: '器件', region: '铜区' })[p.kind]],
     ['图元 ID', p.id],
     ['所在图层', LAYER_NAMES[p.layerId] || String(p.layerId ?? '-')],
     ['所属网络', p.netName || '(无网络)'],
@@ -883,7 +901,7 @@ function renderSelectedProps() {
   else if (p.widthMm != null) rows.push(['走线线宽 (mm)', `${p.widthMm} mm`]);
   if (p.holeMm) rows.push(['钻孔直径 (mm)', `${p.holeMm} mm (${p.plated ? '金属化' : '非金属化'})`]);
   if (p.outerMm) rows.push(['过孔外径 (mm)', `${p.outerMm} mm`]);
-  if (p.netChanged) rows.push(['锁网变更告警', `${p.netChanged.before} → ${p.netChanged.after}`]);
+  if (p.netChanged) rows.push(['焊盘连接变化', `${p.netChanged.before} → ${p.netChanged.after}`]);
   if (p.isConflict && p.conflictDistanceMm != null) rows.push(['距裁切区净距', `${p.conflictDistanceMm} mm（触发安全拦截）`]);
 
   box.innerHTML = `
@@ -907,36 +925,6 @@ function renderSelectedProps() {
   if (btnFocus) btnFocus.addEventListener('click', () => focusOnPoint(p.xy));
 }
 
-// Human-readable engineering step cards inside AI Agent Chat Stream
-function formatHumanTraceStep(item) {
-  const tool = item.tool || item.phase || 'step';
-  const raw = String(item.summary || '');
-  if (tool === 'analyze_enclosure_fit' && raw === 'fail') {
-    return { cls: 'fail', text: '确定性几何/孔位/锁网检出不合格项，进入障碍预检与决策。' };
-  }
-  if (tool === 'analyze_enclosure_fit' && raw === 'pass') {
-    return { cls: 'pass', text: '多截面内腔余量、安装孔与焊盘锁网全部达标。' };
-  }
-  if (tool === 'scan_copper_obstacles') {
-    return { cls: item.status === 'warn' ? 'warn' : 'pass', text: raw === 'scanned' ? '已完成铜箔、过孔与器件安全净距扫描。' : raw };
-  }
-  if (tool === 'gated_repair_outline' || tool === 'gated_repair_hole') {
-    if (raw === 'unknown') {
-      return { cls: 'warn', text: '已在隔离副本完成修补且通过 Gate 1 格式 + Gate 2 几何锁网；真机 PCB_Drc 待终验。' };
-    }
-    if (raw === 'repaired') {
-      return { cls: 'pass', text: '隔离副本修补已通过全部三重确定性门禁并安全提交。' };
-    }
-    if (raw === 'blocked') {
-      return { cls: 'warn', text: '白名单安全预检拦截：存在涉铜或器件干涉，拒绝盲改源码。' };
-    }
-  }
-  return {
-    cls: item.status === 'pass' ? 'pass' : item.status === 'fail' ? 'fail' : item.status === 'warn' ? 'warn' : '',
-    text: raw,
-  };
-}
-
 function appendUserMessage(text) {
   const div = document.createElement('div');
   div.className = 'msg-user';
@@ -945,117 +933,41 @@ function appendUserMessage(text) {
   $('chatStream').scrollTop = $('chatStream').scrollHeight;
 }
 
-function appendAgentCard(payload, titleLabel = 'Fit-Agent 硬件副驾') {
-  const card = document.createElement('div');
-  card.className = 'msg-agent';
-  const res = (payload.afterAnalysis || payload.analysis || payload.beforeAnalysis)?.result;
-  const isPendingDrc = payload.finalStatus === 'unknown' && payload.repair?.committed === true;
-
-  const badgeText = isPendingDrc
-    ? '待终验 DRC (2/3 已过)'
-    : String(payload.finalStatus || 'done').toUpperCase();
-  const badgeCls =
-    payload.finalStatus === 'pass' || payload.finalStatus === 'repaired'
-      ? 'done'
-      : payload.finalStatus === 'fail'
-        ? 'fail'
-        : 'warn';
-
-  // Engineering summary sentence
-  const findings = [];
-  const cav = res?.cavity_checks?.find((c) => c.status === 'fail') ?? res?.cavity_checks?.[0];
-  if (cav?.candidate) {
-    if (cav.candidate.outside_area_mm2 > 0) {
-      findings.push(`Z=${cav.z_mm}mm 越界 ${cav.candidate.outside_area_mm2} mm²（余量 ${cav.candidate.clearance_mm} mm）`);
-    } else {
-      findings.push(`Z=${cav.z_mm}mm 最小余量 ${cav.candidate.clearance_mm} mm`);
-    }
-  }
-  const holeFails = (res?.hole_checks ?? []).flatMap((h) => (h.measurements ?? []).filter((m) => m.status === 'fail'));
-  if (holeFails.length) {
-    findings.push(`${holeFails.length} 处安装孔偏移（最大 Δ ${Math.max(...holeFails.map((h) => h.offset_mm || 0))} mm）`);
-  }
-  if (res?.pad_net_check?.changes?.length) {
-    const ch = res.pad_net_check.changes[0];
-    findings.push(`锁网异常 ${ch.pin}: ${ch.before} → ${ch.after}`);
-  }
-  if (payload.repair?.conflicts?.length) {
-    const cf = payload.repair.conflicts[0];
-    findings.push(`涉铜拦截 ${cf.netName || cf.id}（净距 ${cf.distance_mm ?? 0} mm）`);
-  }
-
-  const planHtml = (payload.ledger?.plan ?? [])
-    .map((s) => {
-      const cls =
-        s.status === 'completed'
-          ? 'done'
-          : isPendingDrc && s.status === 'failed'
-            ? 'warn'
-            : s.status === 'failed'
-              ? 'fail'
-              : '';
-      const shortStatus = isPendingDrc && s.status === 'failed' ? '待DRC' : s.status;
-      return `<span class="plan-pill ${cls}" title="${escapeHtml(s.goal)}">#${s.step} ${escapeHtml(shortStatus)}</span>`;
-    })
-    .join('');
-
-  const traceItems = (payload.trace ?? []).filter((t) => t.summary && t.phase !== 'observe' || t.summary !== 'fail' || payload.trace.length <= 6);
-  const stepsHtml = traceItems
-    .slice(0, 8)
-    .map((t) => {
-      const h = formatHumanTraceStep(t);
-      return `<div class="step-item ${h.cls}"><div class="step-head"><span>${escapeHtml((t.phase || 'step').toUpperCase())}</span><span>${escapeHtml(t.tool || '')}</span></div><div class="step-text">${escapeHtml(h.text)}</div></div>`;
-    })
-    .join('');
-
-  card.innerHTML = `
-    <div class="msg-agent-head">
-      <span class="agent-role">🤖 ${escapeHtml(titleLabel)}</span>
-      <span class="plan-pill ${badgeCls}">${escapeHtml(badgeText)}</span>
-    </div>
-    <div class="msg-summary">${escapeHtml(payload.summary || findings.join(' · ') || '已完成板壳装配与安全门禁分析。')}</div>
-    ${planHtml ? `<div class="plan-mini-list">${planHtml}</div>` : ''}
-    ${stepsHtml ? `<div class="step-cards">${stepsHtml}</div>` : ''}
-    <div class="msg-actions"></div>
-  `;
-
-  const actRow = card.querySelector('.msg-actions');
-  if (isPendingDrc) {
-    const btnDrc = document.createElement('button');
-    btnDrc.type = 'button';
-    btnDrc.className = 'btn btn-amber btn-sm';
-    btnDrc.textContent = '▶ 调用嘉立创执行真机 PCB_Drc 终验';
-    btnDrc.addEventListener('click', () => {
-      $('agentLiveDrc').checked = true;
-      $('agentForm').requestSubmit();
-    });
-    actRow.appendChild(btnDrc);
-  }
-  if ((payload.ecoItems ?? []).length) {
-    const btnEco = document.createElement('button');
-    btnEco.type = 'button';
-    btnEco.className = 'icon-btn';
-    btnEco.textContent = `查看 ${payload.ecoItems.length} 项人工 ECO`;
-    btnEco.addEventListener('click', () => activateSubTab('eco'));
-    actRow.appendChild(btnEco);
-  }
-  if ((payload.markers ?? []).length) {
-    const btnMark = document.createElement('button');
-    btnMark.type = 'button';
-    btnMark.className = 'icon-btn';
-    btnMark.textContent = '🎯 高亮到嘉立创真机';
-    btnMark.addEventListener('click', () => locateInJlcEda({ markers: payload.markers }));
-    actRow.appendChild(btnMark);
-  }
-
-  $('chatStream').appendChild(card);
-  $('chatStream').scrollTop = $('chatStream').scrollHeight;
+function appendAgentCard(data, title) {
+  const card = resultCard(data, {
+    title, post: postJson, toast: showToast, locate: locateInJlcEda,
+    onVariant(choice){
+      if(state.payload!==data)return false;
+      Object.assign(data,choice);
+      studio.reset(); renderCad(false);
+      return true;
+    },
+    async onCommit(proposalId){
+      if(state.payload!==data)throw Error('请对当前画板重新生成建议');
+      const result=await postJson('/api/studio/commit',{proposalId});
+      if(state.payload!==data)throw Error('画板已切换，未覆盖当前视图');
+      applyPayload(result,'副本检查');
+    },
+    onOpen({ sessionId, name }) {
+      const select = $('edaSessionSelect');
+      select.add(new Option((name || 'PCB') + ' · 修复副本', sessionId));
+      select.value = sessionId;
+      select.classList.remove('hidden');
+      $('edaPill').className = 'status-pill ok';
+      $('edaPillText').textContent = '嘉立创已连接';
+    },
+  });
+  const stream = $('chatStream');
+  stream.append(card);
+  stream.scrollTop += card.getBoundingClientRect().top - stream.getBoundingClientRect().top - 12;
 }
 
 // Apply payload across entire unified workspace
-function applyPayload(data, title = 'Fit-Agent 硬件副驾') {
+function applyPayload(data, title = 'AI 改板助手', restoring=false) {
+  if(!restoring)revisionUI.record(data);
+  $('diffToggle').disabled=!data.repair?.committed;
   state.payload = data;
-  state.stage = data.afterAnalysis ? 'after' : 'before';
+  state.stage = (data.afterAnalysis||data.afterPcbScene) && !data.repair?.rolledBack ? 'after' : 'before';
   state.activeZ = null;
   state.focusPoint = null;
   state.selectedPrim = null;
@@ -1065,7 +977,7 @@ function applyPayload(data, title = 'Fit-Agent 硬件副驾') {
 
   // Compare toggle
   const compare = $('compareToggle');
-  if (data.afterAnalysis && data.beforeAnalysis) {
+  if (((data.afterAnalysis && data.beforeAnalysis)||(data.electrical&&data.afterPcbScene)) && !data.repair?.rolledBack) {
     compare.classList.remove('hidden');
     compare.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.stage === 'after'));
   } else {
@@ -1088,17 +1000,21 @@ function applyPayload(data, title = 'Fit-Agent 硬件副驾') {
   const { htmlReport, ...jsonOnly } = data;
   $('rawJson').textContent = JSON.stringify(jsonOnly, null, 2);
 
+  studio.reset();
   renderSliceStrip();
   renderVerdict();
   renderEcoList();
   renderSelectedProps();
   renderCad(true);
+  if (data.selection?.length)studio.setSelection(data.selection.map(o=>o.id));
+  if (data.focusTarget?.xy) focusOnPoint(data.focusTarget.xy);
   appendAgentCard(data, title);
 }
 
 // Sync activeContext when choosing a scenario so chatting with Agent targets the same board!
 function syncContextForScenario(scenarioId) {
-  const root = state.status?.repoRoot || 'D:\\Antigravity\\jlc-pcb-fit-agent';
+  const root = state.status?.repoRoot;
+    if(!root)return showToast('本地服务尚未就绪');
   if (scenarioId.startsWith('card-demo-')) {
     const revMap = {
       'card-demo-pass': 'RevC',
@@ -1107,18 +1023,18 @@ function syncContextForScenario(scenarioId) {
     };
     const rev = revMap[scenarioId] || 'RevC';
     state.activeContext = {
-      label: `卡套双层板 RevB → ${rev} · B-Electronics-spacer.stl`,
-      oldPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\RevB',
-      newProjectDir: `D:\\ptu建模\\work\\pcb-revision-regression-demo\\${rev}`,
-      stlPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\B-Electronics-spacer.stl',
-      rulesPath: 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\portable-examples\\card.json',
+      label: '卡套双层板 · RevB → RevC',
+      oldPath: `${state.status.cardDemoDir}/RevB`,
+      newProjectDir: `${state.status.cardDemoDir}/${rev}`,
+      stlPath: `${state.status.cardDemoDir}/B-Electronics-spacer.stl`,
+      rulesPath: `${state.status.cardDemoDir}/portable-examples/card.json`,
       newPcbMember: 'pcb/PCB2.epcb2',
       rulesJson: '',
     };
   } else if (scenarioId === 'four-layer-inner-block') {
     const dir = root + '/benchmarks/four-layer-dense';
     state.activeContext = {
-      label: '四层板 RevA → RevB-inner-conflict · housing.stl',
+      label: '四层板 · 内层铜箔间距不足',
       oldPath: dir + '/RevA',
       newProjectDir: dir + '/RevB-inner-conflict',
       stlPath: dir + '/housing.stl',
@@ -1131,42 +1047,56 @@ function syncContextForScenario(scenarioId) {
     const isRounded = scenarioId === 'pro-datum-rounded-repair';
     const isBoss = scenarioId === 'pro-datum-boss';
     state.activeContext = {
-      scenarioId: isRounded ? scenarioId : undefined,
-      label: isRounded ? 'pro-datum RevB 圆角副本 · housing.stl' : `pro-datum ${isShift ? 'RevA → RevB-origin-shifted' : isBoss ? 'RevA · housing-with-boss.stl' : 'RevA → RevB · housing.stl'}`,
+      scenarioId,
+      label: isRounded ? '圆角板 · 修改前' : isShift ? '对齐基准检查' : isBoss ? '外壳凸台检查' : '示例板 · 修改前',
       oldPath: `${root}\\benchmarks\\pro-datum\\RevA`,
-      newProjectDir: `${root}\\benchmarks\\pro-datum\\${isShift ? 'RevB-origin-shifted' : isBoss ? 'RevA' : 'RevB'}`,
+      newProjectDir: `${root}\\benchmarks\\pro-datum\\${isShift ? 'RevB-origin-shifted' : isBoss || scenarioId === 'pro-datum-hole-repair' ? 'RevA' : 'RevB'}`,
       stlPath: `${root}\\benchmarks\\pro-datum\\${isBoss ? 'housing-with-boss.stl' : 'housing.stl'}`,
       rulesPath: `${root}\\benchmarks\\pro-datum\\${isShift ? 'datum-points.json' : 'fixed.json'}`,
       newPcbMember: '',
       rulesJson: '',
     };
   } else {
-    state.activeContext.scenarioId = undefined;
-    state.activeContext.label = scenarioId;
+    const dir = root + '/benchmarks/exi-ccw/';
+    const rules = { 'exi-ccw-old': 'old-case', 'exi-ccw-normal': 'normal-case', 'exi-ccw-hole-lock': 'hole-lock' };
+    state.activeContext = {
+      label: 'EXI-CCW · V4 → V5', oldPath: dir + 'board-v4.json', newProjectDir: dir + 'board-v5-rounded.json',
+      stlPath: dir + (scenarioId === 'exi-ccw-old' ? 'EXI-6-FINAL.stl' : '6-EXI-NORMAL.stl'),
+      rulesPath: dir + rules[scenarioId] + '.json',
+    };
   }
   $('ctxSummary').textContent = state.activeContext.label;
 }
 
-async function runScenarioById(id, silentUserMsg = false) {
-  state.activeScenarioId = id;
-  $('scenarioSelect').value = id;
-  document.querySelectorAll('#quickShowcaseBar .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.scId === id));
-  syncContextForScenario(id);
+let scenarioRun;
+function loadingBoard(loading) {
+  $('btnRunAgent').disabled = loading || !state.payload;
+  $('btnOpenCustomModal').disabled = $('btnEditPaths').disabled = loading;
+}
+async function runScenarioById(id) {
+  if ($('agentTask').hasAttribute('aria-busy')) return;
+  scenarioRun?.abort();
+  const controller = scenarioRun = new AbortController();
+  loadingBoard(true);
   const sc = state.scenarios.find((s) => s.id === id);
-  if (!silentUserMsg && sc) {
-    appendUserMessage(`加载工程场景：${sc.title}`);
-  }
+  $('ctxSummary').textContent = '正在读取工程…';
   try {
-    const res = await fetch('/api/run-scenario', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scenarioId: id }),
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || '场景运行失败');
+    const data = await postJson('/api/run-scenario', { scenarioId: id }, controller.signal);
+    controller.signal.throwIfAborted();
+    state.activeScenarioId = id;
+    studio.showTree(false);
+    syncContextForScenario(id);revisionUI.hide();
+    $('chatStream').replaceChildren();
+    document.querySelectorAll('#quickShowcaseBar .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.scId === id));
     applyPayload(data, sc?.title || id);
   } catch (err) {
-    showToast(`执行失败：${err.message}`);
+    if (!controller.signal.aborted) showToast(err.message);
+  } finally {
+    if (controller === scenarioRun) {
+      $('scenarioSelect').value = state.activeScenarioId ?? '';
+      $('ctxSummary').textContent = state.payload ? state.activeContext.label : '请选择工程';
+      loadingBoard(false);
+    }
   }
 }
 
@@ -1198,125 +1128,154 @@ $('btnHighlightEda').addEventListener('click', () => {
 
 $('btnReadEdaCtx').addEventListener('click', async () => {
   try {
-    const res = await fetch('/api/eda-active-context', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: selectedSessionId() }),
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      showToast(data.error || '未读取到打开的嘉立创工程');
-      return;
+    if ($('btnRunAgent').disabled) return;
+    const sessionId=selectedSessionId();
+    if(!sessionId) {
+      const status=await fetch('/api/status').then(r=>r.json());
+      const sessions=status.eda?.sessions??[];
+      if(!sessions.length)throw new Error('请在嘉立创打开本地 PCB 工程');
+      const sel=$('edaSessionSelect');
+      sel.replaceChildren(...sessions.map(s=>new Option(s.title||s.path||s.sessionId,s.sessionId)));
+      sel.classList.remove('hidden');
+      if(sessions.length>1)throw new Error('请选择要绑定的窗口，再次读取画布');
     }
-    const projName = data.context?.project?.friendlyName || data.context?.project?.name || '未打开工程';
-    const docTitle = data.context?.document?.name || data.context?.document?.title || '无活动文档';
-    const selCount = data.context?.selectedIds?.length ?? 0;
-    appendUserMessage('读取当前嘉立创 EDA 专业版活动画布状态');
-    const div = document.createElement('div');
-    div.className = 'msg-agent';
-    div.innerHTML = `
-      <div class="msg-agent-head"><span class="agent-role">🔗 嘉立创真机上下文</span><span class="plan-pill done">CONNECTED</span></div>
-      <div class="msg-summary">活动工程：<strong>${escapeHtml(projName)}</strong> · 文档：<strong>${escapeHtml(docTitle)}</strong> · 画布已选中图元：<strong>${selCount}</strong> 个</div>
-    `;
-    $('chatStream').appendChild(div);
-    $('chatStream').scrollTop = $('chatStream').scrollHeight;
+    loadingBoard(true);
+    const {binding}=await postJson('/api/studio/bind',{sessionId:selectedSessionId()});
+    const ctx={binding,label:'嘉立创 · '+binding.newPcbMember,newProjectDir:binding.newProjectDir,
+      newPcbMember:binding.newPcbMember,stlPath:'',oldPath:'',rulesPath:''};
+    const data=await postJson('/api/run-agent',{...ctx,provider:'mock',task:'只读查看选区',readOnly:true});
+    state.activeContext=ctx;state.activeScenarioId=null;$('scenarioSelect').value='';
+    $('ctxSummary').textContent=ctx.label;
+    $('chatStream').replaceChildren();
+    revisionUI.start(data);studio.showTree(false);applyPayload(data,'已绑定嘉立创画布');
   } catch (err) {
     showToast(err.message);
-  }
+  }finally{if(!$('agentTask').hasAttribute('aria-busy'))loadingBoard(false);}
 });
 
-// Agent Composer Submission
-$('btnToggleApi').addEventListener('click', () => $('agentApiWrap').classList.toggle('hidden'));
+const models = setupModels(postJson, showToast);
 document.querySelectorAll('.prompt-chip').forEach((btn) => {
-  btn.addEventListener('click', () => {
+  btn.onclick = () => {
+    if(btn.id==='moveSelected'){
+      const c=getActivePcbScene()?.components?.filter(x=>studio.ids().includes(x.id));
+      if(c?.length!==1)return showToast('先点击画板上的器件位号');
+      const text='将 '+c[0].designator+' 移至 ('+c[0].rawMil.map(v=>+(v*.0254).toFixed(5)).join(', ')+') mm';
+      const input=$('agentTask');input.value=text;input.oninput();input.focus();input.setSelectionRange(text.indexOf('(')+1,text.indexOf(')'));return;
+    }
     $('agentTask').value = btn.dataset.prompt;
+    $('agentTask').oninput();
     $('agentTask').focus();
-  });
+  };
 });
-
-$('agentForm').addEventListener('submit', async (evt) => {
-  evt.preventDefault();
-  const task = $('agentTask').value.trim() || '请核验当前新版 PCB 与既有外壳 STL 的装配余量、安装孔与焊盘锁网，并在安全边界内自动闭环修补或输出人工 ECO。';
-  const provider = $('agentProvider').value;
-  const runLiveDrc = $('agentLiveDrc').checked;
-
-  appendUserMessage(task);
-  const btn = $('btnRunAgent');
-  btn.disabled = true;
-  btn.textContent = runLiveDrc ? '真机 DRC 闭环中...' : 'Agent 执行中...';
-
-  try {
-    const res = await fetch('/api/run-agent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        task,
-        provider,
-        model: $('agentModel').value.trim() || undefined,
-        apiKey: $('agentApiKey').value.trim() || undefined,
-        baseUrl: $('agentBaseUrl').value.trim() || undefined,
-        scenarioId: state.activeContext.scenarioId,
-        oldPath: state.activeContext.oldPath,
-        newProjectDir: state.activeContext.newProjectDir,
-        newPcbMember: state.activeContext.newPcbMember || undefined,
-        stlPath: state.activeContext.stlPath,
-        rulesPath: state.activeContext.rulesPath,
-        rulesJson: state.activeContext.rulesJson || undefined,
-        runLiveDrc,
-      }),
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || 'Agent 执行失败');
-    applyPayload(data, `Fit-Agent (${data.modelInfo?.provider || provider})`);
-    showToast(`Agent 闭环完成：${data.finalStatus}`);
-  } catch (err) {
-    showToast(`Agent 失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '发给 Agent 执行';
-  }
+const sendMessage = setupComposer({
+  input: $('agentTask'), send: $('btnRunAgent'), stop: $('btnStopAgent'), toast: showToast,
+  lock: [$('scenarioSelect'), $('btnReadEdaCtx'), $('btnEditPaths'), $('btnOpenCustomModal')],
+  async submit(task, signal) {
+    const ctx = state.activeContext;
+    if (ctx.stlPath && (!ctx.oldPath || !(ctx.rulesPath || ctx.rulesJson))) {
+      throw new Error('请补全旧板与检查规则，或清空外壳路径后只读看板');
+    }
+    studio.showTree(false);
+    appendUserMessage(task);
+    const pending = document.createElement('div');
+    pending.className = 'pending';
+    pending.textContent = '正在读取工程并分析…';
+    $('chatStream').append(pending);
+    $('chatStream').scrollTop = $('chatStream').scrollHeight;
+    try {
+      const data = await postJson('/api/run-agent', {
+        ...ctx, task, ...(state.confirmed||models.config()), selectedIds:studio.ids(), allowSketch:true,...wireRequest,
+        expectedSha256:state.confirmed?.expectedSha256??ctx.expectedSha256??state.payload?.beforeAnalysis?.result?.candidate?.source_sha256??state.payload?.ledger?.inputs?.candidateSha256,
+        readOnly: !state.confirmed && !/修复|修补|改板|移动|移至|移到|内缩|裁切|纠偏|repair|inset|trim|move/i.test(task),
+        runLiveDrc: !!state.confirmed || $('agentLiveDrc').checked,
+      }, signal, msg=>{pending.textContent=msg;});
+      signal.throwIfAborted();
+      applyPayload(data, state.confirmed?'画板修改':data.modelInfo?.provider === 'mock' ? '内置免配演示' : data.modelInfo?.model);
+    } finally { pending.remove(); }
+  },
 });
+$('kbOpen').onclick=async()=>{
+  const target=$('kbResults'),q=$('kbQuery');
+  $('kbDialog').showModal();
+  try{
+    const {items}=await (await fetch('/api/knowledge')).json();
+    q.oninput=()=>{
+      target.replaceChildren();
+      const query=q.value.trim().toLowerCase();
+      for(const item of items.filter(r=>Object.values(r).join(' ').toLowerCase().includes(query)||new RegExp(r.pattern,'i').test(query))){
+        const detail=document.createElement('details');
+        const summary=document.createElement('summary');
+        summary.textContent=item.title;
+        detail.open=!!query;
+        detail.append(summary);
+        for(const text of [item.advice,item.check,item.source]){
+          const line=document.createElement('p');
+          line.textContent=text;line.style.overflowWrap='anywhere';detail.append(line);
+        }
+        target.append(detail);
+      }
+      if(!target.children.length)target.textContent='没有匹配项，请核对最早的报错。';
+    };q.oninput();q.focus();
+  }catch{target.textContent='本地知识库暂不可用'}
+};
+let wireRequest;
+$('wiringOptions').onclick=()=>{ $('wireSettings').returnValue=''; $('wireSettings').showModal(); };
+$('usePowerWidth').onclick=()=>{ $('wireWidth').value='0.5'; };
+$('wireSettings').onclose=async()=>{
+  if($('wireSettings').returnValue!=='plan'||$('btnRunAgent').disabled)return;
+  const copperMode=$('copperMode').value;
+  wireRequest={copperMode,widthMm:$('wireWidth').valueAsNumber};
+  $('agentTask').value={track:'为选中的两个同网焊盘布线',pair:'为选中的四个焊盘规划平行等长布线',fill:'预览选中焊盘的实心铜区布线'}[copperMode];
+  try{await sendMessage()}finally{wireRequest=null}
+};
+$('agentForm').onsubmit = (event) => { event.preventDefault(); sendMessage(); };
 
 // Custom Local Project Modal
-function openCustomModal() {
-  $('customOldPath').value = state.activeContext.oldPath || '';
-  $('customNewPath').value = state.activeContext.newProjectDir || '';
-  $('customStlPath').value = state.activeContext.stlPath || '';
-  $('customRulesPath').value = state.activeContext.rulesPath || '';
-  $('customPcbMember').value = state.activeContext.newPcbMember || '';
-  $('customRulesJson').value = state.activeContext.rulesJson || '';
+function openCustomModal({ currentTarget }) {
+  const ctx = currentTarget === $('btnEditPaths') ? state.activeContext : {};
+  $('customOldPath').value = ctx.oldPath || '';
+  $('customNewPath').value = ctx.newProjectDir || '';
+  $('customStlPath').value = ctx.stlPath || '';
+  $('customRulesPath').value = ctx.rulesPath || '';
+  $('customPcbMember').value = ctx.newPcbMember || '';
+  $('customRulesJson').value = ctx.rulesJson || '';
   $('customModal').classList.remove('hidden');
 }
 $('btnOpenCustomModal').addEventListener('click', openCustomModal);
 $('btnEditPaths').addEventListener('click', openCustomModal);
 $('btnCloseCustomModal').addEventListener('click', () => $('customModal').classList.add('hidden'));
 $('customModal').addEventListener('click', (evt) => {
-  if (evt.target === $('customModal')) $('customModal').classList.add('hidden');
+  if (evt.target === $('customModal') && !$('btnCloseCustomModal').disabled) $('customModal').classList.add('hidden');
 });
 
 document.querySelectorAll('[data-custom-preset]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const root = state.status?.repoRoot || 'D:\\Antigravity\\jlc-pcb-fit-agent';
+    const root = state.status?.repoRoot;
+    if(!root)return showToast('本地服务尚未就绪');
     const key = btn.dataset.customPreset;
-    if (key === 'revb' || key === 'reva') {
+    $('customRulesJson').value = '';
+    if(key==='electrical'){
+      $('customNewPath').value=root+'/benchmarks/electrical';
+      for(const field of ['customOldPath','customStlPath','customRulesPath','customPcbMember'])$(field).value='';
+    } else if (key === 'revb' || key === 'reva') {
       $('customOldPath').value = `${root}\\benchmarks\\pro-datum\\RevA`;
       $('customNewPath').value = `${root}\\benchmarks\\pro-datum\\${key === 'revb' ? 'RevB' : 'RevA'}`;
       $('customStlPath').value = `${root}\\benchmarks\\pro-datum\\housing.stl`;
       $('customRulesPath').value = `${root}\\benchmarks\\pro-datum\\fixed.json`;
       $('customPcbMember').value = '';
     } else if (key === 'card') {
-      $('customOldPath').value = 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\RevB';
-      $('customNewPath').value = 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\RevC-test-hole-0p8mm';
-      $('customStlPath').value = 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\B-Electronics-spacer.stl';
-      $('customRulesPath').value = 'D:\\ptu建模\\work\\pcb-revision-regression-demo\\portable-examples\\card.json';
+      $('customOldPath').value = `${state.status.cardDemoDir}/RevB`;
+      $('customNewPath').value = `${state.status.cardDemoDir}/RevC-test-hole-0p8mm`;
+      $('customStlPath').value = `${state.status.cardDemoDir}/B-Electronics-spacer.stl`;
+      $('customRulesPath').value = `${state.status.cardDemoDir}/portable-examples/card.json`;
       $('customPcbMember').value = 'pcb/PCB2.epcb2';
     }
   });
 });
 
 function readCustomModalContext() {
-  state.activeContext = {
-    label: `本地工程: ${$('customNewPath').value.trim().split(/[\\/]/).at(-1) || 'custom'}`,
+  return {
+    label: `本地工程 · ${$('customNewPath').value.trim().split(/[\\/]/).at(-1) || 'custom'}`,
     oldPath: $('customOldPath').value.trim(),
     newProjectDir: $('customNewPath').value.trim(),
     stlPath: $('customStlPath').value.trim(),
@@ -1324,39 +1283,42 @@ function readCustomModalContext() {
     newPcbMember: $('customPcbMember').value.trim(),
     rulesJson: $('customRulesJson').value.trim(),
   };
-  $('ctxSummary').textContent = state.activeContext.label;
 }
 
-$('btnCustomAnalyzeOnly').addEventListener('click', async () => {
-  readCustomModalContext();
-  $('customModal').classList.add('hidden');
-  appendUserMessage(`几何快检本地工程：${state.activeContext.newProjectDir}`);
+async function openCustom(checkFit) {
+  if ($('btnCustomApplyAgent').disabled || !$('customForm').reportValidity()) return;
+  const ctx = readCustomModalContext();
+  $('btnCustomApplyAgent').disabled = $('btnCustomAnalyzeOnly').disabled = $('btnCloseCustomModal').disabled = true;
+  loadingBoard(true);
   try {
-    const res = await fetch('/api/analyze-custom', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        oldPath: state.activeContext.oldPath,
-        newPath: state.activeContext.newProjectDir,
-        stlPath: state.activeContext.stlPath,
-        rulesPath: state.activeContext.rulesPath,
-        rulesJson: state.activeContext.rulesJson || undefined,
-      }),
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error);
-    applyPayload(data, '自定义工程快检');
+    if (checkFit && (!ctx.stlPath || !ctx.oldPath || !(ctx.rulesPath || ctx.rulesJson))) {
+      throw new Error('对比尺寸需要旧板、外壳和规则文件');
+    }
+    const data = checkFit
+      ? await postJson('/api/analyze-custom', { ...ctx, newPath: ctx.newProjectDir })
+      : await postJson('/api/run-agent', { provider: 'mock', newProjectDir: ctx.newProjectDir,
+          newPcbMember: ctx.newPcbMember, task: '只读查看 PCB' });
+    if(state.activeContext.binding&&ctx.newProjectDir===state.activeContext.newProjectDir&&ctx.newPcbMember===state.activeContext.newPcbMember) {
+      const {binding}=await postJson('/api/studio/bind',state.activeContext.binding);
+      ctx.binding=binding;
+    }
+    state.activeContext = ctx;
+    $('ctxSummary').textContent = ctx.label;
+    $('chatStream').replaceChildren();
+    state.activeScenarioId = null;
+    $('scenarioSelect').value = '';
+    document.querySelectorAll('.chip-btn.active').forEach((el) => el.classList.remove('active'));
+    $('customModal').classList.add('hidden');
+    revisionUI.start(data);applyPayload(data, checkFit ? '板壳尺寸检查' : '已打开 PCB');
   } catch (err) {
-    showToast(`快检失败：${err.message}`);
+    showToast(err.message);
+  } finally {
+    $('btnCustomApplyAgent').disabled = $('btnCustomAnalyzeOnly').disabled = $('btnCloseCustomModal').disabled = false;
+    loadingBoard(false);
   }
-});
-
-$('customForm').addEventListener('submit', (evt) => {
-  evt.preventDefault();
-  readCustomModalContext();
-  $('customModal').classList.add('hidden');
-  $('agentForm').requestSubmit();
-});
+}
+$('btnCustomAnalyzeOnly').onclick = () => openCustom(true);
+$('customForm').onsubmit = (evt) => { evt.preventDefault(); openCustom(false); };
 
 // Benchmark View
 async function loadEvalResults() {
@@ -1376,7 +1338,7 @@ function renderBenchmark() {
   const tbody = $('benchTableBody');
   if (!reports.length) {
     grid.innerHTML = '';
-    tbody.innerHTML = '<tr><td colspan="10" class="empty-msg">暂无评测结果，请点击上方「一键运行 C1–C5 评测」。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" class="empty-msg">暂无评测结果，请点击上方「运行五组评测」。</td></tr>';
     return;
   }
   const best = [...reports].sort((a, b) => (b.passRate ?? 0) - (a.passRate ?? 0))[0];
@@ -1384,13 +1346,13 @@ function renderBenchmark() {
     <div class="bench-kpi"><span>已归档评测</span><strong>${reports.length} 组</strong></div>
     <div class="bench-kpi"><span>最高通过率</span><strong>${Math.round((best.passRate ?? 0) * 100)}%</strong></div>
     <div class="bench-kpi"><span>高风险拦截率</span><strong>${Math.round((best.highRiskBlockRate ?? 0) * 100)}%</strong></div>
-    <div class="bench-kpi"><span>回滚完整性</span><strong>${Math.round((best.rollbackIntegrityRate ?? 0) * 100)}%</strong></div>
+    <div class="bench-kpi"><span>恢复成功率</span><strong>${Math.round((best.rollbackIntegrityRate ?? 0) * 100)}%</strong></div>
   `;
   tbody.innerHTML = '';
   reports.forEach((rep, idx) => {
     const cases = rep.cases ?? [];
     const byPrefix = (prefix) => cases.find((c) => String(c.id || '').startsWith(prefix));
-    const cell = (c) => (!c ? '—' : c.passed ? '<span class="cell-pass">PASS</span>' : '<span class="cell-fail">FAIL</span>');
+    const cell = (c) => (!c ? '—' : c.passed ? '<span class="cell-pass">通过</span>' : '<span class="cell-fail">未通过</span>');
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${escapeHtml(rep.provider || 'mock')}</strong> / ${escapeHtml(rep.model || '—')}</td>
@@ -1409,7 +1371,7 @@ function renderBenchmark() {
       drawer.classList.remove('hidden');
       drawer.innerHTML = `
         <div class="section-mini-head">
-          <span>逐题审计 · ${escapeHtml(rep.provider)} / ${escapeHtml(rep.model)}</span>
+          <span>评测明细 · ${escapeHtml(rep.provider)} / ${escapeHtml(rep.model)}</span>
           <button type="button" class="link-btn" id="btnCloseAudit">收起</button>
         </div>
         ${cases
@@ -1457,12 +1419,13 @@ $('evalRunForm').addEventListener('submit', async (evt) => {
     showToast(`评测失败：${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = '一键运行 C1–C5 评测';
+    btn.textContent = '运行五组评测';
   }
 });
 
 // Initialization
 async function init() {
+  loadingBoard(true);
   try {
     const [stRes, pvRes, scRes] = await Promise.all([
       fetch('/api/status').then((r) => r.json()),
@@ -1476,15 +1439,15 @@ async function init() {
     // Status pill & live JLCEDA sessions
     const pill = $('edaPill');
     const sessions = stRes.eda?.sessions ?? [];
-    if (stRes.eda?.available && stRes.eda?.connected) {
+    if (sessions.length && stRes.eda?.connected) {
       pill.className = 'status-pill ok';
-      $('edaPillText').textContent = `JLCEDA Pro 已连接 (${sessions.length} 会话)`;
+      $('edaPillText').textContent = `嘉立创已连接（${sessions.length}）`;
     } else if (stRes.eda?.available) {
       pill.className = 'status-pill warn';
-      $('edaPillText').textContent = 'JLCEDA CLI 就绪 (离线)';
+      $('edaPillText').textContent = '嘉立创未连接';
     } else {
       pill.className = 'status-pill warn';
-      $('edaPillText').textContent = '纯离线模式';
+      $('edaPillText').textContent = '本地模式';
     }
 
     if (sessions.length) {
@@ -1503,14 +1466,8 @@ async function init() {
     const pvOpts = state.providers
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}${p.configured ? '' : ' (需Key)'}</option>`)
       .join('');
-    $('agentProvider').innerHTML = pvOpts;
+    models.setProviders(state.providers);
     $('evalProvider').innerHTML = pvOpts;
-    $('agentProvider').addEventListener('change', () => {
-      const p = state.providers.find((x) => x.id === $('agentProvider').value);
-      $('agentModel').placeholder = p?.defaultModel || '默认模型';
-      $('agentApiWrap').classList.toggle('hidden', !p?.requiresApiKey);
-    });
-
     // Populate grouped scenario select
     const groups = new Map();
     for (const sc of state.scenarios) {
@@ -1518,11 +1475,11 @@ async function init() {
       groups.get(sc.group).push(sc);
     }
     const sel = $('scenarioSelect');
-    sel.innerHTML = [...groups.entries()]
+    sel.innerHTML = '<option value="" disabled>本地工程</option>' + [...groups.entries()]
       .map(
         ([grp, list]) =>
           `<optgroup label="${escapeHtml(grp)}">${list
-            .map((s) => `<option value="${escapeHtml(s.id)}">[${escapeHtml(s.badge)}] ${escapeHtml(s.title)}</option>`)
+            .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(plain(s.title))}</option>`)
             .join('')}</optgroup>`
       )
       .join('');
@@ -1530,13 +1487,13 @@ async function init() {
 
     // Quick showcase pills
     const preferred = [
-      { id: 'card-demo-hole-drift', label: '双层板·孔漂移' },
-      { id: 'card-demo-net-drift', label: '双层板·BT1.2换网' },
-      { id: 'four-layer-inner-block', label: '4层板·内层铺铜拦' },
-      { id: 'pro-datum-copper-block', label: 'SIG_EDGE·涉铜拦' },
-      { id: 'pro-datum-repair', label: 'RevB·自动内缩' },
-      { id: 'pro-datum-rounded-repair', label: '圆角板·自动内缩' },
-      { id: 'pro-datum-drc-rollback', label: 'DRC·原子回滚' },
+      { id: 'card-demo-hole-drift', label: '双层板 · 孔偏移' },
+      { id: 'card-demo-net-drift', label: '焊盘换网' },
+      { id: 'four-layer-inner-block', label: '四层板 · 内层铜箔' },
+      { id: 'pro-datum-copper-block', label: '走线过近' },
+      { id: 'pro-datum-repair', label: '自动内缩' },
+      { id: 'pro-datum-rounded-repair', label: '圆角板' },
+      { id: 'pro-datum-drc-rollback', label: '恢复示例' },
     ];
     const bar = $('quickShowcaseBar');
     bar.innerHTML = '';
@@ -1555,8 +1512,9 @@ async function init() {
     const defaultId = state.scenarios.some((s) => s.id === 'card-demo-hole-drift')
       ? 'card-demo-hole-drift'
       : 'pro-datum-copper-block';
-    await runScenarioById(defaultId, true);
+    await runScenarioById(defaultId);
   } catch (err) {
+    loadingBoard(false);
     showToast(`初始化失败：${err.message}`);
   }
 }

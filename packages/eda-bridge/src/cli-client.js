@@ -215,15 +215,16 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
     if (matches?.length === 1) return matches[0].sessionId ?? matches[0].id;
   }
 
-  async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = true, mountTimeoutMs = 15000 } = {}) {
+  async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = false, mountTimeoutMs = 15000 } = {}) {
     const readyTimeoutMs = projectReadyTimeoutMs;
     const timeoutMs = mountTimeoutMs + readyTimeoutMs + 5000;
     if (!Number.isInteger(mountTimeoutMs) || mountTimeoutMs < 0 || timeoutMs > maxInvokeTimeoutMs) {
       throw new RangeError('Invalid mountTimeoutMs');
     }
     const filename = path.resolve(projectEprj3Path);
-    const modes = headless && fallbackToVisible ? [true, false] : [headless];
-    for (const hidden of modes) {
+    // Only retry acquiring a saved project. The caller has not executed any board commands yet.
+    const modes = !headless ? [false] : fallbackToVisible ? [true, false] : mountTimeoutMs ? [true,true] : [true];
+    for (const [attempt,hidden] of modes.entries()) {
       let sessionId, failure, transferred = false;
       try {
         let opened;
@@ -255,7 +256,19 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
         sessionId = String(id);
         ownedSessions.add(sessionId);
         if (failure) throw failure;
-        const mounted = await invoke(sessionId, waitForProject, { timeoutMs, args: { mountTimeoutMs, readyTimeoutMs } });
+        const probe = () => invoke(sessionId, waitForProject, { timeoutMs, args: { mountTimeoutMs, readyTimeoutMs } });
+        // On cold starts the renderer can miss the first invocation while the
+        // bridge is already up. Only retry the read-only probe, never a write.
+        let mounted;
+        try {
+          mounted = await probe();
+        } catch (error) {
+          if (!['REQUEST_TIMEOUT', 'ETIMEDOUT'].includes(error.code)) throw error;
+          mounted = { probeTimedOut: true };
+        }
+        if (mounted?.probeTimedOut || (hidden && mountTimeoutMs && mounted?.ready === false)) {
+          mounted = await probe();
+        }
         if (mounted?.ready === false) {
           const error = new Error(`Timed out waiting for project ${mounted.phase === 'mount' ? 'mount' : 'readiness'}: ${filename}`);
           error.code = 'PROJECT_NOT_READY';
@@ -269,7 +282,7 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
       } catch (error) {
         failure = error;
         const timedOut = ['PROJECT_NOT_READY', 'REQUEST_TIMEOUT', 'ETIMEDOUT'].includes(error.code);
-        if (!(sessionId && hidden && fallbackToVisible && timedOut)) throw error;
+        if (!(sessionId && hidden && attempt+1<modes.length && timedOut)) throw error;
       } finally {
         if (sessionId && !transferred) {
           try {

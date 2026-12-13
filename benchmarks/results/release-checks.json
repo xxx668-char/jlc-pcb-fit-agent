@@ -1,0 +1,995 @@
+{
+  "generated": "2026-12-12T16:21:32.640Z",
+  "build": "extension/build/dist/jlc-pcb-fit-agent-ext_v1.0.0.eext",
+  "sha256": "0e1d70e7856b81fca64f45fc8358fdf2b92d0e0e29c1236bbdf3269a0e1a467a",
+  "reports": [
+    {
+      "version": "0.6.0",
+      "snapshot": "stage-0.6.0-RaleBh",
+      "started": "2026-12-12T15:07:39.363Z",
+      "firstRunEnded": "2026-12-12T15:15:51.652Z",
+      "initialSourceHash": "b36c5c129ec4b361eec205a41c718f07ed40386f9342cdaf9f91073ec80a6214",
+      "checks": [
+        {
+          "name": "unit",
+          "exit": 0,
+          "ms": 16248,
+          "pass": 140,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "b69c75fedc3a6e1946dbeb83778b245e4de16ecf2742b4bce6eaecb34c32c97f"
+        },
+        {
+          "name": "ui",
+          "exit": 0,
+          "ms": 19248,
+          "pass": 14,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "3d8bea509f89232bee2bd4d16136febcd0ebc89f32fd4ccc225fa894dcfbcec3"
+        },
+        {
+          "name": "board",
+          "exit": 0,
+          "ms": 12944,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "c1886b1261f574c064bb88e612656ee4b8a1be09f2e79fc34fe66dbfe3dcee7a"
+        },
+        {
+          "name": "build",
+          "exit": 0,
+          "ms": 691,
+          "logSha256": "24933a6732ded8b57636c70e3b7e655c4a94b2c3b5d1b9327c17cb2666471dfe"
+        },
+        {
+          "name": "baseline",
+          "exit": 0,
+          "ms": 1553,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "343fa8aa58811b3f1ab159815f1b83dc72ecce84cfe856cf488c43feed348f7e"
+        },
+        {
+          "name": "format",
+          "exit": 0,
+          "ms": 4846,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "2343f4f63d14b41950b056557aaeb89cbaa0f8e95ff12fed079c37fbf3f34bc3"
+        },
+        {
+          "name": "drc",
+          "exit": 0,
+          "ms": 191197,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "checked": 9,
+          "unchanged": 6,
+          "hidden": true,
+          "logSha256": "736d4bc18e5d83bd388f89784a0e472eaf61f698006ff0e85b5b871931ceb05c"
+        },
+        {
+          "name": "agent",
+          "exit": 0,
+          "ms": 91836,
+          "pass": 2,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "bba77d5dcf34d76e5d48cdf9b8e3dcc689b8662f87b8e98be73220c12b75666e"
+        },
+        {
+          "name": "studio",
+          "exit": 0,
+          "ms": 62868,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "f28b81fd1f4d9e8d0a86204fa0c1990e269b306eada62b793345b28fc71a54ad"
+        },
+        {
+          "name": "qwen",
+          "exit": 0,
+          "ms": 32985,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "cc62590d6ed4972044835c3b6b41d4d43b29f035b3f20d9a34301123d02759ba"
+        },
+        {
+          "name": "electrical",
+          "exit": 0,
+          "ms": 57437,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "0c52c83b86c7280fbb81e469543007ae92534a324394b3372425605176559b52"
+        }
+      ],
+      "retries": [],
+      "tests": 184,
+      "snapshots": 9,
+      "cases": [
+        {
+          "id": "pro-datum-repair",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+          "after": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c"
+        },
+        {
+          "id": "pro-datum-rounded-repair",
+          "verdict": "repaired",
+          "drc": [
+            1,
+            1
+          ],
+          "unchanged": true,
+          "before": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
+          "after": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413"
+        },
+        {
+          "id": "four-layer-inner-safe",
+          "verdict": "repaired",
+          "drc": [
+            24,
+            24
+          ],
+          "unchanged": true,
+          "before": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+          "after": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4"
+        },
+        {
+          "id": "four-layer-inner-conflict",
+          "verdict": "blocked",
+          "drc": [
+            24
+          ],
+          "unchanged": true,
+          "before": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+          "after": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+        },
+        {
+          "id": "RevC-test-hole-0p8mm",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
+          "after": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258"
+        },
+        {
+          "id": "RevC-test-net",
+          "verdict": "blocked",
+          "drc": [],
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "version": "0.7.0",
+      "snapshot": "stage-0.7.0-773MgI",
+      "started": "2026-12-12T15:32:27.587Z",
+      "firstRunEnded": "2026-12-12T15:41:16.655Z",
+      "initialSourceHash": "8235baa62bbd2bcde232209d1245ed2b07f627ba58b2e8545d9b8c649527eb68",
+      "checks": [
+        {
+          "name": "unit",
+          "exit": 0,
+          "ms": 22199,
+          "pass": 145,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "b7a60d3fbe8d353a21ece65cc77b750f74f57b15e69ddc0f0056b37e01ed9a0d"
+        },
+        {
+          "name": "ui",
+          "exit": 0,
+          "ms": 37118,
+          "pass": 14,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "8151c04f89613225785edbeceb365a5262b1877495a9ce6c5a5f42f68a72dffa"
+        },
+        {
+          "name": "board",
+          "exit": 0,
+          "ms": 16814,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "fb3d365c89b39644c3293d66fb428bb8de172da9cd3b033c384688b070a76e7f"
+        },
+        {
+          "name": "build",
+          "exit": 0,
+          "ms": 2000,
+          "logSha256": "68b0bb8daea91586338d43150823207efa4907fb19aeccf06eb4296dc83b597d"
+        },
+        {
+          "name": "baseline",
+          "exit": 0,
+          "ms": 1570,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "d8f0ac9d143f670df985c05b342751e34a16f5708be5317ae9af2a722eb05eea"
+        },
+        {
+          "name": "format",
+          "exit": 0,
+          "ms": 6559,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "750966f77d824a96dd1dcd12e926b0282637fcca0b7330caacf40b02753a2fde"
+        },
+        {
+          "name": "drc",
+          "exit": 0,
+          "ms": 109246,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "checked": 9,
+          "unchanged": 6,
+          "hidden": true,
+          "logSha256": "ee2c5b2eaed0fd13232fbbcfe2627d31835796df1ba799714d8dee23d6d9140c"
+        },
+        {
+          "name": "agent",
+          "exit": 0,
+          "ms": 93677,
+          "pass": 2,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "2edb2d4b60e4334625d6bdbdfae673a70f6fc400c763a92455e1e4d90e0b907d"
+        },
+        {
+          "name": "studio",
+          "exit": 0,
+          "ms": 56661,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "e9053ab9706264a7a9416f96d37dbeae6335e58133a4d80bf35693608b20fb10"
+        },
+        {
+          "name": "qwen",
+          "exit": 0,
+          "ms": 29556,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "4cd017dc0fef4370e764c66486da8c2d7b97f40a2065a1b69ae1f7f384f48a87"
+        },
+        {
+          "name": "electrical",
+          "exit": 0,
+          "ms": 58051,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "f587946c7fa51202903cdb254c00794dd84b974b3c6ccd74bada61f0c9358488"
+        },
+        {
+          "name": "routing",
+          "exit": 0,
+          "ms": 95337,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "14b627223926c0bacaec9e18ab8fe55ad16c0e9f7bfd80ce4898708404a1b619"
+        }
+      ],
+      "retries": [],
+      "tests": 193,
+      "snapshots": 9,
+      "cases": [
+        {
+          "id": "pro-datum-repair",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+          "after": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c"
+        },
+        {
+          "id": "pro-datum-rounded-repair",
+          "verdict": "repaired",
+          "drc": [
+            1,
+            1
+          ],
+          "unchanged": true,
+          "before": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
+          "after": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413"
+        },
+        {
+          "id": "four-layer-inner-safe",
+          "verdict": "repaired",
+          "drc": [
+            24,
+            24
+          ],
+          "unchanged": true,
+          "before": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+          "after": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4"
+        },
+        {
+          "id": "four-layer-inner-conflict",
+          "verdict": "blocked",
+          "drc": [
+            24
+          ],
+          "unchanged": true,
+          "before": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+          "after": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+        },
+        {
+          "id": "RevC-test-hole-0p8mm",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
+          "after": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258"
+        },
+        {
+          "id": "RevC-test-net",
+          "verdict": "blocked",
+          "drc": [],
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "version": "0.8.0",
+      "snapshot": "stage-0.8.0-12tSqG",
+      "started": "2026-12-12T15:36:18.185Z",
+      "firstRunEnded": "2026-12-12T15:48:20.860Z",
+      "initialSourceHash": "32254faf177e1630d69eee8a42f8ef69b73025a0a9f94fd7d369497139ecaee1",
+      "checks": [
+        {
+          "name": "unit",
+          "ms": 18514.3364,
+          "pass": 146,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "7ad8a0662a73066da6b65c0380b059ec5cc009187c474e34026d5d06a9138f79",
+          "rerun": true
+        },
+        {
+          "name": "ui",
+          "exit": 0,
+          "ms": 22113,
+          "pass": 14,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "43a899fb7fc1b25b7d04ff4d40c1b7b8a0459842d0613d7a0760f5d4f07fee81"
+        },
+        {
+          "name": "board",
+          "exit": 0,
+          "ms": 15082,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "61a85264c55dfdd9d8c20b53db08452bbc99dde7bff05ff14f31e0fe62194941"
+        },
+        {
+          "name": "build",
+          "exit": 0,
+          "ms": 677,
+          "logSha256": "197695e005088d47008ef17eea52011401157943c07405714712d8ed5efd6dcd"
+        },
+        {
+          "name": "baseline",
+          "exit": 0,
+          "ms": 966,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "f8319e908587cf3a8e0464cdb3783674dbf767526c9427f7b0ded69e55470303"
+        },
+        {
+          "name": "format",
+          "exit": 0,
+          "ms": 5206,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "f991453004a18fec6f6e7eefea1b51a291482ccde17f783e7129472d6d8836cb"
+        },
+        {
+          "name": "drc",
+          "exit": 0,
+          "ms": 108986,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "checked": 9,
+          "unchanged": 6,
+          "hidden": true,
+          "logSha256": "c898db1afc84409511282350129be948ac29825bd9b311c63017d81160bfec8a"
+        },
+        {
+          "name": "agent",
+          "exit": 0,
+          "ms": 83402,
+          "pass": 2,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "3b26686d364ec6ea43b4820efb41fb24323e74fc1553f8eb23af8323c5935750"
+        },
+        {
+          "name": "studio",
+          "exit": 0,
+          "ms": 44803,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "b923db97af4041b84bee93fecdbab6b9f75172b440ae692db264105183a34692"
+        },
+        {
+          "name": "qwen",
+          "exit": 0,
+          "ms": 28145,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "45344aee4f89fc570694a433a11a41fef0c5994dc3fa0f7b892b8f61b799ea55"
+        },
+        {
+          "name": "electrical",
+          "exit": 0,
+          "ms": 55494,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "d5ad5f3830d22804ac7a53380f7a077244e86162560a37a698c8a9b48188b3e2"
+        },
+        {
+          "name": "routing",
+          "exit": 0,
+          "ms": 101261,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "5393820f4d5967117128bab8098344660dabf8bf42454cfdc8ed5a90449ec519"
+        }
+      ],
+      "retries": [
+        {
+          "first": {
+            "name": "unit",
+            "exit": 1,
+            "ms": 13101,
+            "pass": 145,
+            "fail": 1,
+            "skipped": 0,
+            "cancelled": 0,
+            "logSha256": "18ecdeccf00c1c92317983aeffdc7dc0a384523063d6c649cc52eef3b69cbd8e"
+          },
+          "rerunFile": "unit08-rerun.log"
+        }
+      ],
+      "tests": 194,
+      "snapshots": 9,
+      "cases": [
+        {
+          "id": "pro-datum-repair",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+          "after": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c"
+        },
+        {
+          "id": "pro-datum-rounded-repair",
+          "verdict": "repaired",
+          "drc": [
+            1,
+            1
+          ],
+          "unchanged": true,
+          "before": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
+          "after": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413"
+        },
+        {
+          "id": "four-layer-inner-safe",
+          "verdict": "repaired",
+          "drc": [
+            24,
+            24
+          ],
+          "unchanged": true,
+          "before": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+          "after": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4"
+        },
+        {
+          "id": "four-layer-inner-conflict",
+          "verdict": "blocked",
+          "drc": [
+            24
+          ],
+          "unchanged": true,
+          "before": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+          "after": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+        },
+        {
+          "id": "RevC-test-hole-0p8mm",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
+          "after": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258"
+        },
+        {
+          "id": "RevC-test-net",
+          "verdict": "blocked",
+          "drc": [],
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "version": "0.9.0",
+      "snapshot": "stage-0.9.0-o7yO1n",
+      "started": "2026-12-12T15:41:15.042Z",
+      "firstRunEnded": "2026-12-12T15:54:55.245Z",
+      "initialSourceHash": "6c0ba241100bf7f245ed483be49ff89fc769288d15e5e443479410e2a77d6d8f",
+      "checks": [
+        {
+          "name": "unit",
+          "exit": 0,
+          "ms": 13530,
+          "pass": 148,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "10e418e802a8a1e3e2fc7b5fdae6b5dece971e11b3b8be8d178aae6966afd866"
+        },
+        {
+          "name": "ui",
+          "ms": 16934.2275,
+          "pass": 14,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "491407acdd356ec48bc8f545c8b57684279f60c8934d4b5dbf312e677df3417b",
+          "rerun": true
+        },
+        {
+          "name": "board",
+          "exit": 0,
+          "ms": 12114,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "8c76480c03ce0ef736e4a980102a7b9c01c993e9b034966afecf016cdec9efbc"
+        },
+        {
+          "name": "build",
+          "exit": 0,
+          "ms": 553,
+          "logSha256": "e74e4bd9f8857776d857492b70ff95dc76f85f2fec6864e693d86747c072db9c"
+        },
+        {
+          "name": "baseline",
+          "exit": 0,
+          "ms": 817,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "c192d43198501b1e9975c9ad91895f7d3591838b719c85be609b9b885721bfcf"
+        },
+        {
+          "name": "format",
+          "exit": 0,
+          "ms": 4796,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "f267aad3248c7d16e38dfe5a21696560caf92139a2ad815bf8ff9816ea463af7"
+        },
+        {
+          "name": "drc",
+          "exit": 0,
+          "ms": 101760,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "checked": 9,
+          "unchanged": 6,
+          "hidden": true,
+          "logSha256": "a3ade87099158d7b955e4915baeae2cb2fac24bd478b4361c8f1c6dbb12b190e"
+        },
+        {
+          "name": "agent",
+          "exit": 0,
+          "ms": 74785,
+          "pass": 2,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "a8910147ec5a45eb095ba2cf9976778ed3f8787e884fe0a99028ef8ea731f14d"
+        },
+        {
+          "name": "studio",
+          "exit": 0,
+          "ms": 40000,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "88159ac15825eb1d79696ab206af69a515ffb6adc982e623b2d5b4815a12abb0"
+        },
+        {
+          "name": "qwen",
+          "exit": 0,
+          "ms": 29250,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "f64e381fdcba7b523dd88c6c5de9a8ef39e6f36355dcbfec74bb105a9b74e8e0"
+        },
+        {
+          "name": "electrical",
+          "exit": 0,
+          "ms": 49183,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "933ff7665a8d250eb4f7d13acda4226e27217478c192101bd254183e5f5af622"
+        },
+        {
+          "name": "production",
+          "exit": 0,
+          "ms": 14030,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "c6035e49ff6690652ed00755ede436126ab6a277e4aed63140d82edc0fafb021"
+        },
+        {
+          "name": "routing",
+          "exit": 0,
+          "ms": 83645,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "88da732e97f10dea70d6219f55d3658ef3441366d3b9256246b02e5d8970b7fe"
+        }
+      ],
+      "retries": [
+        {
+          "first": {
+            "name": "ui",
+            "exit": 1,
+            "ms": 19373,
+            "pass": 12,
+            "fail": 2,
+            "skipped": 0,
+            "cancelled": 0,
+            "logSha256": "156b74ded99e53eb82de329cd9fc562c3915375b01fe9edcfe04d0cd9cb45b0a"
+          },
+          "rerunFile": "ui09-rerun.log"
+        }
+      ],
+      "tests": 197,
+      "snapshots": 9,
+      "cases": [
+        {
+          "id": "pro-datum-repair",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+          "after": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c"
+        },
+        {
+          "id": "pro-datum-rounded-repair",
+          "verdict": "repaired",
+          "drc": [
+            1,
+            1
+          ],
+          "unchanged": true,
+          "before": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
+          "after": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413"
+        },
+        {
+          "id": "four-layer-inner-safe",
+          "verdict": "repaired",
+          "drc": [
+            24,
+            24
+          ],
+          "unchanged": true,
+          "before": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+          "after": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4"
+        },
+        {
+          "id": "four-layer-inner-conflict",
+          "verdict": "blocked",
+          "drc": [
+            24
+          ],
+          "unchanged": true,
+          "before": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+          "after": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+        },
+        {
+          "id": "RevC-test-hole-0p8mm",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
+          "after": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258"
+        },
+        {
+          "id": "RevC-test-net",
+          "verdict": "blocked",
+          "drc": [],
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "snapshot": "stage-1.0.0-DlS8nH",
+      "started": "2026-12-12T16:12:09.687Z",
+      "firstRunEnded": "2026-12-12T16:21:27.047Z",
+      "initialSourceHash": "32d10722568a1097ba73a596d2821a1ffcd5ea3531c10c2a8f4eb9d4a4fd2f2b",
+      "checks": [
+        {
+          "name": "unit",
+          "exit": 0,
+          "ms": 20055,
+          "pass": 153,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "e389404e835510de601e8abbecfc6256c60cfbf4ae397370ea8df5273bf4647d"
+        },
+        {
+          "name": "ui",
+          "exit": 0,
+          "ms": 17185,
+          "pass": 14,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "71e2e8b6d5144fc7bebfe902a551d294950b09a2de9739829bd502c68cbd0238"
+        },
+        {
+          "name": "board",
+          "exit": 0,
+          "ms": 10569,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "9f1d2f32b4ab47ad699ae20345245d10ae9c2d97f6499fbb5e7417a7ae2785f5"
+        },
+        {
+          "name": "build",
+          "exit": 0,
+          "ms": 410,
+          "logSha256": "90283f9aa0dfd10005512968e74c0535c9999b3a24eb909bbf1526a4d216a06e"
+        },
+        {
+          "name": "baseline",
+          "exit": 0,
+          "ms": 617,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "63f2b4b1aa88885292e5eb8612a565df837f5452df4f8c3e51e7ef9a57418cf1"
+        },
+        {
+          "name": "format",
+          "exit": 0,
+          "ms": 3615,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "logSha256": "f93e09b59aca4f28e445ae3b8193269bab7bcfc924a267badacc1fbddbd27496"
+        },
+        {
+          "name": "drc",
+          "exit": 0,
+          "ms": 99077,
+          "pass": 6,
+          "fail": 0,
+          "skipped": 0,
+          "checked": 9,
+          "unchanged": 6,
+          "hidden": true,
+          "logSha256": "1816611f8b0d41a6fbdcb1f11fd2932c2256043aeb6a13daa068f19bf716befe"
+        },
+        {
+          "name": "agent",
+          "exit": 0,
+          "ms": 77912,
+          "pass": 2,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "09e442320f4bea9a7eb76a5f4e97c928a3ca82c7abc1962b970058d91e392e11"
+        },
+        {
+          "name": "studio",
+          "exit": 0,
+          "ms": 49605,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "ed74569fca8bb355b8eaa1687dd17e559faf2aa09a3feca9e297fec7d3bf49bc"
+        },
+        {
+          "name": "qwen",
+          "exit": 0,
+          "ms": 27432,
+          "pass": 4,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "f5fc169499fc8de0bcad326044956e0b1674c708668a3ba3c959a203ffe05f90"
+        },
+        {
+          "name": "electrical",
+          "exit": 0,
+          "ms": 63452,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "5d27286ebb7d09acf14560d1bd182c4c38a648aa07a4926aa80733d80df9f648"
+        },
+        {
+          "name": "production",
+          "exit": 0,
+          "ms": 14538,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "61532a803e041a8f7359ad3a0d807ae0f416c2feb2e5b4ae26ac0167cf841a3c"
+        },
+        {
+          "name": "routing",
+          "exit": 0,
+          "ms": 110100,
+          "pass": 5,
+          "fail": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "logSha256": "e6a08983c98afc0bb11f782c5dd37d83cd360323aafa82727b8a03b4b6089945"
+        }
+      ],
+      "retries": [],
+      "tests": 203,
+      "snapshots": 9,
+      "cases": [
+        {
+          "id": "pro-datum-repair",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
+          "after": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c"
+        },
+        {
+          "id": "pro-datum-rounded-repair",
+          "verdict": "repaired",
+          "drc": [
+            1,
+            1
+          ],
+          "unchanged": true,
+          "before": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
+          "after": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413"
+        },
+        {
+          "id": "four-layer-inner-safe",
+          "verdict": "repaired",
+          "drc": [
+            24,
+            24
+          ],
+          "unchanged": true,
+          "before": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
+          "after": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4"
+        },
+        {
+          "id": "four-layer-inner-conflict",
+          "verdict": "blocked",
+          "drc": [
+            24
+          ],
+          "unchanged": true,
+          "before": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71",
+          "after": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
+        },
+        {
+          "id": "RevC-test-hole-0p8mm",
+          "verdict": "repaired",
+          "drc": [
+            0,
+            0
+          ],
+          "unchanged": true,
+          "before": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
+          "after": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258"
+        },
+        {
+          "id": "RevC-test-net",
+          "verdict": "blocked",
+          "drc": [],
+          "unchanged": true
+        }
+      ]
+    }
+  ]
+}

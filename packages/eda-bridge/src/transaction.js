@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { analyze, loadBoardFromPath, loadStlFromPath, patchMoveNpthHole, patchTrimOutline } from '../../core-geometry/src/index.js';
 import { readPatchDocument } from '../../core-geometry/src/epcb2.js';
+import { patchElectrical } from '../../core-geometry/src/electrical.js';
 import { compareDrcSnapshots, compareFormatValidation, runProjectPcbDrc } from './drc.js';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -64,13 +65,13 @@ async function populateProjectCopy(source, copyDir, wantedMember) {
   }
 }
 
-export async function createProjectCopy(sourceProjectDir, targetCopyDir) {
+export async function createProjectCopy(sourceProjectDir, targetCopyDir, wantedMember) {
   const source = await realpath(sourceProjectDir);
   const target = await resolveTarget(targetCopyDir);
   requireOutsideSource(source, target);
   await mkdir(path.dirname(target), { recursive: true });
   await mkdir(target);
-  const { beforeBytes, ...copy } = await populateProjectCopy(source, target);
+  const { beforeBytes, ...copy } = await populateProjectCopy(source, target,wantedMember);
   return copy;
 }
 
@@ -138,10 +139,14 @@ function requireGate(gates, name, result) {
 
 export async function executeGatedRepair({
   baselinePath, candidateProjectDir, candidatePcbMember, stlPath, rules, action, client, workDir = process.cwd(),
-  runLiveDrc = true, headless = true, fallbackToVisible = true, minCopperClearanceMm = 0.3,
+  runLiveDrc = true, headless = true, fallbackToVisible = false, minCopperClearanceMm = 0.3,
   minEdgeClearanceMm = 0.3, extraMarginMm = 0.02,
 } = {}) {
-  if (!['patch-hole', 'patch-outline'].includes(action?.type)) throw new Error('Expected a patch-hole or patch-outline action');
+  const electrical = ['track','move','pair','fill'].includes(action?.type);
+  if (!electrical && !['patch-hole', 'patch-outline'].includes(action?.type)) throw new Error('Expected a patch-hole or patch-outline action');
+  if (electrical && !runLiveDrc) throw new Error('Electrical edits require live DRC');
+  const pcbOnly = electrical && !stlPath;
+  if ((action.directed || action.edgeTrim) && !runLiveDrc) throw new Error('Directed edits require live DRC');
   const source = await realpath(candidateProjectDir);
   const root = await resolveTarget(workDir);
   requireOutsideSource(source, root);
@@ -157,16 +162,25 @@ export async function executeGatedRepair({
 
   try {
     const [baselineBoard, candidate, shell] = await Promise.all([
-      loadBoardFromPath(baselinePath), loadBoardFromPath(manifestPath, { pcbMember }), loadStlFromPath(stlPath),
+      pcbOnly ? null : loadBoardFromPath(baselinePath), loadBoardFromPath(manifestPath, { pcbMember }), pcbOnly ? null : loadStlFromPath(stlPath),
     ]);
-    beforeAnalyze = await analyze(baselineBoard, candidate, shell, rules);
+    if (!pcbOnly) beforeAnalyze = await analyze(baselineBoard, candidate, shell, rules);
+    const epcb2Text = textDecoder.decode(beforeBytes);
+    if (electrical) {
+      activeGate = 'precheck';
+      if (action.sourceSha256 !== beforeSha256) throw new Error('工程版本与修改建议不一致');
+      patch = patchElectrical(epcb2Text,action);
+      if (!patch.safe || !patch.applied) return { ...output, status:'blocked',committed:false,rolledBack:false,
+        reason:patch.reason,afterSha256:beforeSha256,gates:{precheck:{passed:false,reason:patch.reason}},beforeAnalyze };
+    }
     activeGate = 'format';
     const beforeFormat = await completeValidation(client, copyPcbPath);
     const baselineFormat = compareFormatValidation(beforeFormat, beforeFormat);
     if (!baselineFormat.passed) requireGate(gates, activeGate, baselineFormat);
 
-    const readDrc = () => runProjectPcbDrc(client, manifestPath, {
-      pcbUuid: candidate.id, headless, fallbackToVisible,
+    output.pcbUuid = candidate.id;
+    const readDrc = (expectedPatch) => runProjectPcbDrc(client, manifestPath, {
+      pcbUuid: candidate.id, headless, fallbackToVisible,expectedPatch,
     });
     if (runLiveDrc) activeGate = 'drc';
     const beforeDrc = runLiveDrc ? await readDrc() : null;
@@ -175,20 +189,19 @@ export async function executeGatedRepair({
     }
 
     activeGate = 'precheck';
-    const epcb2Text = textDecoder.decode(beforeBytes);
-    patch = action.type === 'patch-hole'
+    patch ??= action.type === 'patch-hole'
       ? patchMoveNpthHole({ epcb2Text, holeId: action.holeId, targetXyMm: action.targetXyMm,
-        minCopperClearanceMm, minEdgeClearanceMm })
+        minCopperClearanceMm, minEdgeClearanceMm, directed: action.directed })
       : patchTrimOutline({ epcb2Text, baselineBoard, shellBytes: await shell.arrayBuffer(),
-        rules, minCopperClearanceMm, extraMarginMm });
-    if (!patch.safe || !patch.applied) {
+        rules, minCopperClearanceMm, extraMarginMm, edgeTrim: action.edgeTrim });
+    if (!patch.safe || !patch.applied || (action.directed && patch.patchedText === epcb2Text)) {
       const reason = patch.reason ?? 'The requested repair made no changes';
       return {
         ...output, status: 'blocked', committed: false, rolledBack: false, reason, conflicts: patch.conflicts ?? [],
         afterSha256: beforeSha256, gates: { precheck: { passed: false, reason } }, beforeAnalyze,
       };
     }
-    const patchedRecordIds = changedRecordIds(epcb2Text, patch.patchedText);
+    const patchedRecordIds = electrical&&action.type!=='move' ? patch.recordIds : changedRecordIds(epcb2Text, patch.patchedText);
     gates.precheck = { passed: true, patchedRecordIds };
     const patchedBytes = Buffer.from(patch.patchedText, 'utf8');
     activeGate = 'format';
@@ -197,6 +210,10 @@ export async function executeGatedRepair({
     requireGate(gates, activeGate, compareFormatValidation(beforeFormat, afterFormat, patchedRecordIds));
 
     activeGate = 'geometry';
+    if (pcbOnly) {
+      const afterBoard=await loadBoardFromPath(manifestPath, { pcbMember });
+      requireGate(gates,activeGate,{passed:afterBoard.id===candidate.id && patch.safe,scope:'pcb-only',enclosureChecked:false});
+    } else {
     afterAnalyze = await analyze(baselineBoard, await loadBoardFromPath(manifestPath, { pcbMember }), shell, rules);
     const { status, pad_net_check: padNet } = afterAnalyze.result;
     const lockEnabled = afterAnalyze.result.rules?.lock_professional_pad_nets;
@@ -204,10 +221,14 @@ export async function executeGatedRepair({
       passed: status === 'pass' && (!lockEnabled || padNet?.changes?.length === 0),
       status, padNetChanges: padNet?.changes ?? null,
     });
+    }
 
     if (runLiveDrc) {
       activeGate = 'drc';
-      requireGate(gates, activeGate, compareDrcSnapshots(beforeDrc, await readDrc()));
+      const afterDrc = await readDrc(electrical ? patch : undefined);
+      const compared=compareDrcSnapshots(beforeDrc,afterDrc);
+      if(electrical)compared.nativeReadback=afterDrc.nativeReadback;
+      requireGate(gates, activeGate, compared);
     }
     const afterSha256 = digest(await readFile(copyPcbPath));
     if (afterSha256 !== digest(patchedBytes)) throw new Error('The copied PCB changed during gate verification');

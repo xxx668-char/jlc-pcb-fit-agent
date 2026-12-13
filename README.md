@@ -1,10 +1,25 @@
 # JLC-PCB-Fit-Agent
 
+> **V1.0 开发与使用入口**　请先查看[工作流与支持范围](docs/V1_WORKFLOW.md)。工作台提供版本回退、后台核验、布线候选、STEP 装配预览和生产包。遇到问题时在左侧打开知识库，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
+
 > 面向开源硬件改版与复刻的**嘉立创 EDA 板壳装配验收与安全闭环修复智能体**
 >
 > 参赛话题：`#嘉立创EDA AI生态热身赛` · 赛道：**AI Agent 赛道**
 
 ---
+
+## 直接打开画板
+
+安装 Node.js 22.18 以上版本，在项目目录执行 `npm ci`。运行 `npm run ui:start` 后打开 [AI 改板助手](http://127.0.0.1:4173)。默认使用内置免配演示，单独打开 PCB 不调用付费模型。
+
+如需在 Windows x64 上用 CPU 运行本机模型，首次执行 `npm run model:setup`，随后用 `npm run studio:start` 同时启动画板和 Qwen。在「模型设置」中选择「本机 Qwen」。两个启动命令共用 4173 端口，请任选其一。模型和运行库保存在 `tmp/local-model`，清理后需要重新安装。
+
+1. 在「对象导航」里选网络，按 **T / B / 1 / 2** 切层，按 **Shift + S** 单层查看。按 **?** 查看鼠标操作、测距和布线快捷键。
+2. 选择「联动」并排查看二维画板和三维外壳。「剖面」可以拖动剖切位置。器件以估算包络显示，实际限高需要核对器件尺寸。
+3. 在「打开本地工程」选择「布线与移件示例」，按 Shift 选中左侧两个 GND 焊盘，点击「AI 布线」并发送。核对走线路径后点击「确认写入副本并检查 DRC」。从输出卡片打开副本，在嘉立创的「高级 → AI 改板助手 → 打开 AI 改板助手面板」中选择 R1，发送「将 R1 移至 (3, 0.3) mm」，再次确认。连续修改要以刚生成的副本为输入。手绘草图和明确指定「仅预览」的建议不会写入工程。
+4. 打开带外壳和规则的样例，用「试调板边」或输入「右边内缩 0.25 mm」。板边内缩和无网络的非金属化安装孔移动需要装配输入。核对检查状态后下载 ZIP 或在嘉立创中打开副本。跳过真机 DRC 时仍待验证。
+
+[插件与 AI 布线、移件验收](benchmarks/results/electrical-report.md) · [画板联动和三维装配验收](benchmarks/results/studio-report.md) · [原始 DRC 记录](benchmarks/results/live-eda-e2e-latest.json)
 
 ## 项目简介
 
@@ -19,8 +34,8 @@
 ```mermaid
 flowchart TD
     User["开发者 / AI 宿主 (Antigravity · Codex · Claude Code · Trae)"] --> Skill["L4 · 标准渐进式披露 Skill (skills/jlc-pcb-fit/SKILL.md)"]
-    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v0.5.0)"]
-    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v0.5.0 .eext)"]
+    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.0.0)"]
+    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.0.0 .eext)"]
 
     Skill --> Agent["L3 · Fit-Agent 编排层 (packages/fit-agent)<br/>Plan-and-Solve · ReAct · Reflection · Constraint Ledger · 多厂商 LLM 客户端"]
     WebUI --> Bridge
@@ -32,6 +47,7 @@ flowchart TD
 ```
 
 ### 安全边界设计（绝不盲改铜箔与走线）
+- **电气修改**支持顶层或底层两个同网贴片焊盘之间的 0.2 mm 走线，以及未锁定、未分组且未接线的贴片器件平移。只改副本，必须通过净距预检、格式检查、原生 DRC 和原生图元回读。每条修改建议只能确认一次，十分钟后失效。工程、图页或绑定选区发生变化时，请重新生成建议。没有外壳输入时不判定装配通过。
 - **自动修复范围**包括非金属化圆孔归位、轴对齐矩形板框内缩，以及固定基准下单条闭合 `POLY` 圆角或多边形板框内缩。修补仅发生在工程副本，必须满足铜距和板边净距。
 - **圆角与多边形**支持折线、内嵌 `ARC` / `CARC` 和带圆角半径的 `R`，修补后输出闭合折线。请选择 `baseline_center`、`datum_points` 或 `raw_origin`。基准随板框漂移、裁剪结果分裂、含孔洞或退化时转人工 ECO。
 - **三重确定性门禁（任一失败自动原子回滚并核验 SHA-256 与修改前字节完全一致）**：
@@ -63,11 +79,11 @@ npm test
 - **入口 B · 独立智能体 / CLI / 标准 Agent Skill**：
   - 安装 Skill：将 `skills/jlc-pcb-fit/` 复制到你的 Agent 技能目录（如 `~/.agents/skills/jlc-pcb-fit` 或 `~/.claude/skills/jlc-pcb-fit`）。
   - 命令行驱动：`npm run fit:cli` / `npm run eda:cli` / `npm run agent:cli`。
-- **入口 C · 嘉立创 EDA 专业版内嵌 AI 副驾扩展（`.eext`，100% 保留正版嘉立创画板功能）**：
+- **入口 C · 嘉立创 EDA 专业版扩展**（请先启动本地画板服务）
   ```powershell
   npm run ext:build
-  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext
-  # 菜单进入：AI 板壳副驾 → 打开 AI Agent 板壳副驾面板（支持在画板界面内直接对话调用 Fit-Agent、一键选中缩放冲突铜线与运行原生 DRC）
+  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.0.0.eext
+  # 菜单进入 AI 改板助手 → 打开 AI 改板助手面板
   ```
 
 ---
@@ -91,18 +107,31 @@ npm test
 ```powershell
 npm test
 ```
-四个模块的自动化测试应以退出码 `0` 结束。安装嘉立创 CLI 后，可在工作台选择「圆角板·自动内缩」对照前后板框，也可运行以下真机测试。
+四个模块的自动化测试应以退出码 `0` 结束。可再执行以下浏览器巡检和嘉立创真机测试。
 
 ```powershell
-npm run test:live-eda
-npm run test:live-eda -- --live-drc --out benchmarks/results/live-eda-drc.json
+npm run test:ui
+npm run test:studio
+npm run test:live-eda -- --out tmp/live-format.json
+npm run test:live-eda -- --live-drc
+npm run test:live-agent
+npm run test:live-studio
+# 首次使用本机模型前运行 npm run model:setup
+npm run test:live-qwen
+npm run test:live-electrical
+npm run ext:build
 ```
 
-默认只运行真机格式校验和确定性几何、锁网门禁，报告写入 `benchmarks/results/live-eda-e2e-latest.json`。加上 `--live-drc` 会打开临时工程并调用原生 PCB_Drc。脚本核对源工程 SHA-256 并清理临时副本。可用 `PCB_CARD_DEMO` 指定卡套灯板夹具目录，目录不存在时会跳过两个本地用例。
+- `test:ui` 自动打包扩展，在独立浏览器环境中检查只读打开、模型和草稿持久化、图层、告警排版、ZIP 下载与停止生成。使用本机 Chrome，也可设置 `UI_BROWSER_CHANNEL=msedge` 或 `UI_BROWSER_PATH` 指向 Chromium 可执行文件。截图位于 `tmp/ui-e2e/`。
+- `test:live-eda` 默认运行真机格式校验和确定性几何、焊盘网络检查。加上 `--live-drc` 会打开临时工程并调用原生 PCB_Drc。默认报告位于 `benchmarks/results/live-eda-e2e-latest.json`。每项的 `drcSnapshots` 记录原生布尔值和违规数量，`gates.drc.passed` 表示未新增违规或发生退化。脚本核对源工程 SHA-256 并清理临时副本。可用 `PCB_CARD_DEMO` 指定卡套灯板夹具目录，目录不存在时会跳过两个本地用例。
+- `test:live-agent` 通过本地模拟中转站发送缩边和移孔工具调用，实际执行嘉立创检查、下载 ZIP、打开修复图页、选中并回读图元。真机脚本会短暂打开编辑器窗口，建议依次运行。
+- `test:studio` 用 Chrome 检查图层、草图、3D 装配、剖切和扩展面板事件。`test:live-studio` 把画板操作接到真实嘉立创会话并回读选区。`test:live-qwen` 使用本地模型做选区问答、草图建议和真实缩边复验。
+- `test:live-electrical` 用 Chrome、本机 Qwen 和嘉立创连续布线、移件，核对 ZIP 和实际图元。它和 `test:live-eda -- --live-drc` 默认使用后台窗口。若要观察六组基准检查的窗口，可执行 `npm run test:live-eda -- --live-drc --visible`。专门检查窗口打开和选中回读的 `test:live-agent`、`test:live-studio` 仍会打开可见窗口。
+- `npm run demo:studio` 用 Chrome 和 FFmpeg 录制公开夹具的演示，结果保存为 `tmp/studio/PCB-Fit-demo.mp4`。片尾引用最近一次 `--live-drc` 的独立测试记录，请先运行真机测试。
 
 #### 四层板对照与人工 ECO
 
-[MIT 四层高密板夹具](benchmarks/four-layer-dense/)复用固定基准和壳体。顶底走线、贴片焊盘、过孔及内层（`INNER_1..30`）铜区都参与预检。工作台选择「4层板·内层铺铜拦」，开启顶层显示，紫色为内层铜区与走线。对照同屏 AI 副驾中的 ECO 查看第 16 层、网络及图元 ID。
+[MIT 四层高密板夹具](benchmarks/four-layer-dense/)复用固定基准和壳体。顶底走线、贴片焊盘、过孔及内层铜区都参与预检。工作台选择「四层板 · 内层铜箔」，独立切换「内电层 (Inner)」。紫色为 INNER_1 (GND)，青色为 INNER_2 (3V3)。在「待处理问题」中聚焦到冲突位置。
 
 | 回归用例 | 真机格式与几何结果 |
 | --- | --- |
@@ -151,6 +180,7 @@ npm run ui:start
 | :--- | :--- | :--- |
 | `openai` | `OPENAI_API_KEY` | `gpt-4.1-mini` |
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| `local-qwen` | 启动本机模型后免密钥 | `Qwen2.5-0.5B-Instruct-Q4_K_M` |
 | `qwen` | `DASHSCOPE_API_KEY` | `qwen-plus` |
 | `glm` | `ZHIPU_API_KEY` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` |

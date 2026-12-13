@@ -1,0 +1,98 @@
+[
+  {
+    "id": "STALE",
+    "pattern": "已变更|已变化|版本与|哈希|stale|建议已使用|未保存|图页|已过期",
+    "title": "当前画板或版本发生变化",
+    "advice": "保存后重新读取同一图页，重新选择图元并生成新的建议。旧建议不可再用。",
+    "check": "重新绑定后核对图页 UUID、成员名、源哈希和选区。",
+    "source": "packages/ui-dashboard/src/electrical.js"
+  },
+  {
+    "id": "COPPER",
+    "pattern": "净距|铜距|铜箔|铜皮|copper|clearance|间距",
+    "title": "铜箔或板边距离不足",
+    "advice": "核对冲突网络、铜层和最近图元。走线先比较可用绕行方案，板框可减小内缩量。",
+    "check": "复算所有层、过孔和孔边，保留原有净距阈值。",
+    "source": "packages/core-geometry/src/pcb-obstacles.js"
+  },
+  {
+    "id": "LOCK",
+    "pattern": "锁网|网络变化|换脚|锁定|pad.net|locked|pin.swap",
+    "title": "锁定网络或封装发生变化",
+    "advice": "保留原有焊盘网络与锁定状态。请先复核原理图和封装映射。",
+    "check": "逐个比较引脚网络，不能通过解锁、删网消除冲突。",
+    "source": "packages/core-geometry/src/electrical.js"
+  },
+  {
+    "id": "READBACK",
+    "pattern": "实际导线|嘉立创铜区|实际器件|readback|原生回读",
+    "title": "嘉立创回读与建议不符",
+    "advice": "停止交付。对照副本中的图元编号、网络、单位和坐标。",
+    "check": "核对 0.1 mil 过孔直径取整和 0.0001 mil 铜区坐标，允许闭合环反向或换起点，拒绝缺失图元。",
+    "source": "packages/eda-bridge/src/drc.js"
+  },
+  {
+    "id": "LAYER",
+    "pattern": "同网|端点|贴片焊盘|跨层|过孔|层不正确",
+    "title": "端点或铜层不匹配",
+    "advice": "重新选两个同网贴片焊盘。跨层检查通孔周围所有铜层。线对需两组不同网络。",
+    "check": "核对两端中心和层号，通孔必须处在折点并且无净距冲突。",
+    "source": "packages/core-geometry/src/route-plans.js"
+  },
+  {
+    "id": "OPEN",
+    "pattern": "悬空|未连接|连线不对|no connection|飞线|connection error|unrouted|unconnected",
+    "title": "网络未接通",
+    "advice": "核对导线两端和焊盘中心。器件随动只处理能唯一识别的同网端点。",
+    "check": "在新副本复测所有网络，比较新增 DRC 签名，不能只对比问题总数。",
+    "source": "packages/eda-bridge/src/transaction.js"
+  },
+  {
+    "id": "HOLE",
+    "pattern": "孔位|安装孔|非金属|NPTH|偏移|hole",
+    "title": "孔位不匹配",
+    "advice": "复核板壳基准点、原点与单位。仅移动无网络、非金属化的独立圆孔。",
+    "check": "对照装配目标检查偏差、孔边净距和对应图元编号。",
+    "source": "packages/core-geometry/src/inputs.js"
+  },
+  {
+    "id": "SHELL",
+    "pattern": "外壳|装配|STL|STEP|几何|geometry|碰撞|越界",
+    "title": "板壳基准或几何有问题",
+    "advice": "核对毫米单位、安装基准、剖面高度和实际器件尺寸。单点对齐还需检查旋转。",
+    "check": "预览不可代替装配检查。用固定基准和有效外壳重新计算。",
+    "source": "packages/ui-dashboard/public/assembly.js"
+  },
+  {
+    "id": "FORMAT",
+    "pattern": "格式|schema|format|图元类型",
+    "title": "文件结构未通过检查",
+    "advice": "核对文件版本和变更图元。未知结构应停止写入。",
+    "check": "运行前后格式验证，查看受改记录和新增错误或警告。",
+    "source": "packages/eda-bridge/src/transaction.js"
+  },
+  {
+    "id": "SESSION",
+    "pattern": "project mount|headless|session|会话|超时|timeout|启动|弹窗|waitforready",
+    "title": "后台会话尚未就绪",
+    "advice": "检查嘉立创是否可用和桥接是否就绪。避免重复点击，不关闭用户窗口。",
+    "check": "仅重试只读就绪探测，超时最多重建一次后台会话，禁止重放写入。验证 headless=true 和 fallbackToVisible=false。",
+    "source": "packages/eda-bridge/src/cli-client.js"
+  },
+  {
+    "id": "AUTH",
+    "pattern": "401|403|400|api.key|模型名|unauthorized",
+    "title": "模型服务拒绝请求",
+    "advice": "在模型设置里核对地址、模型权限和密钥。别把密钥贴进聊天。",
+    "check": "使用本机模拟返回测试。连接测试需要用户主动触发。",
+    "source": "packages/fit-agent/src/llm-client.js"
+  },
+  {
+    "id": "DRC",
+    "pattern": "drc|回滚|rolled.back|blocked|拦截",
+    "title": "电气检查未通过",
+    "advice": "打开技术校验定位新增问题，保留原始版本，修正目标后重新生成建议。",
+    "check": "对比问题签名并检查回滚哈希。遗留项未清零时禁止导出生产包。",
+    "source": "packages/eda-bridge/src/drc.js"
+  }
+]

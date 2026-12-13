@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JLC-PCB-Fit v0.5 · AI Agent 板壳副驾与门禁工作台</title>
+  <title>AI 改板助手</title>
   <!-- BUILD_STYLE -->
 </head>
 <body>
@@ -12,16 +12,17 @@
       <div class="ext-brand">
         <span class="ext-logo">AI</span>
         <div>
-          <div class="ext-title">JLC-PCB-Fit · AI Agent 板壳副驾 <span class="ver-tag">v0.5</span></div>
-          <div class="ext-sub">嘉立创 EDA 专业版内嵌副驾 · 对话验板与画布图元选中定位 · 原生 DRC 门禁</div>
+          <div class="ext-title">AI 改板助手 <span class="ver-tag">v1.0</span></div>
+          <div class="ext-sub">嘉立创 EDA 专业版</div>
         </div>
       </div>
       <div class="mode-switch" role="tablist">
-        <button class="mode-btn active" data-mode="copilot" type="button">AI Agent 实时副驾</button>
-        <button class="mode-btn" data-mode="offline" type="button">离线几何精测与圆孔规则</button>
+        <button class="mode-btn active" data-mode="copilot" type="button">对话改板</button>
+        <button class="mode-btn" data-mode="offline" type="button">本地检查与孔位设置</button>
       </div>
       <div class="ext-actions">
-        <button id="btnRunDrc" class="btn btn-ghost" title="调用当前打开 PCB 的原生 PCB_Drc.check">原生 DRC 核验</button>
+        <button id="btnModelSettings" class="btn btn-ghost">⚙️ 模型设置（DeepSeek / 中转站）</button>
+        <button id="btnRunDrc" class="btn btn-ghost" title="检查当前 PCB 的走线和间距">嘉立创 DRC 检查</button>
         <button id="btnHighlight" class="btn btn-accent" disabled title="在当前 PCB 画布生成全部无损红色高亮并缩放定位">画布高亮定位</button>
         <button id="btnClearMarkers" class="btn btn-ghost" title="移除画布上的全部指示标记">清标记</button>
         <button id="btnSaveHtml" class="btn btn-ghost" disabled>保存 HTML</button>
@@ -33,43 +34,47 @@
     <main id="mode-copilot" class="copilot-main mode-pane active">
       <section class="card copilot-left">
         <div class="card-head">
-          <h2>1. 当前嘉立创画布与本地 Agent 连接</h2>
-          <button id="btnRefreshCanvas" class="mini-btn" type="button">刷新画布上下文</button>
+          <h2>当前画布</h2>
+          <button id="btnRefreshCanvas" class="mini-btn" type="button">刷新画布</button>
         </div>
         <div class="copilot-body">
+          <div class="binding"><button id="bindCanvas" type="button" class="mini-btn">绑定当前 PCB</button>
+          <button id="releaseCanvas" type="button" class="mini-btn" hidden>解除绑定</button>
+          <span id="liveState" role="status">未绑定 · 使用工程设置中的文件</span></div>
           <div id="canvasCtxBox" class="ctx-box">正在探测嘉立创 EDA 专业版画布状态...</div>
 
-          <div class="field-group">
-            <span class="field-label">本地 Fit-Agent 服务地址</span>
+          <details class="server-settings">
+            <summary id="serverStatusText">正在连接本地服务…</summary>
             <div class="server-row">
-              <input id="agentServerUrl" class="input-dark" type="text" value="http://127.0.0.1:4173" />
-              <button id="btnPingServer" class="mini-btn accent-mini" type="button">连接</button>
+              <input id="agentServerUrl" class="input-dark" type="url" aria-label="本地服务地址" value="http://127.0.0.1:4173" />
+              <button id="btnPingServer" class="mini-btn" type="button">连接</button>
             </div>
-            <div id="serverStatusText" class="file-meta">尚未连接（运行 npm run ui:start 启动本地服务）</div>
-          </div>
+          </details>
 
-          <div class="field-group">
-            <span class="field-label">快捷实测工程 / 场景</span>
+          <details class="field-group" open>
+            <summary>查看示例工程</summary>
             <select id="copilotScenarioSelect" class="select"></select>
-            <button id="btnRunCopilotScenario" class="btn btn-ghost full-btn" type="button">运行所选场景并同步到当前画布</button>
-          </div>
-
-          <hr class="sep" />
+            <button id="btnRunCopilotScenario" class="btn btn-ghost full-btn" type="button">查看示例</button>
+          </details>
 
           <div class="field-group">
-            <span class="field-label">向 AI Agent 下达自然语言指令</span>
+            <div class="field-head-row"><strong>工程与指令</strong><button type="button" class="mini-btn" id="modelName">内置免配演示</button></div>
+            <details id="nativePaths"><summary>工程设置 · 旧板、外壳和规则</summary>
+            <label><span>旧板路径</span><input id="copilotOldPath" class="input-dark" type="text" value="" /></label>
+            <label><span>要查看的 PCB 路径</span><input id="copilotNewDir" class="input-dark" type="text" value="" /></label>
             <div class="grid-2">
-              <label><span>大模型提供方</span><select id="copilotProvider" class="select"><option value="mock">离线策略基线 (Mock)</option></select></label>
-              <label><span>模型名（选填）</span><input id="copilotModel" class="input-dark" type="text" placeholder="留空用默认" /></label>
+              <label><span>外壳 STL（只读可留空）</span><input id="copilotStlPath" class="input-dark" type="text" value="" /></label>
+              <label><span>规则 JSON 路径</span><input id="copilotRulesPath" class="input-dark" type="text" value="" /></label>
             </div>
-            <label><span>旧版基线路径</span><input id="copilotOldPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevA" /></label>
-            <label><span>新版工程目录</span><input id="copilotNewDir" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\RevB" /></label>
-            <div class="grid-2">
-              <label><span>外壳 STL 路径</span><input id="copilotStlPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\housing.stl" /></label>
-              <label><span>规则 JSON 路径</span><input id="copilotRulesPath" class="input-dark" type="text" value="D:\Antigravity\jlc-pcb-fit-agent\benchmarks\pro-datum\fixed.json" /></label>
-            </div>
-            <textarea id="copilotTask" class="copilot-textarea" rows="3">请检查当前改版 PCB 与既有外壳 STL 的板壳余量、安装孔位置与锁定焊盘网络；安全机械偏差请在副本修补，涉铜或换网风险请拦截并指出需在嘉立创画布修改的图元。</textarea>
-            <button id="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">启动 Fit-Agent 副驾执行</button>
+            </details>
+            <div class="ask-row"><button id="askSelection" class="mini-btn">解释选区</button>
+            <button id="routePins" class="mini-btn">AI 布线</button>
+            <button id="movePart" class="mini-btn">移动器件</button>
+            <button id="pinHole" class="mini-btn">移动选中孔</button></div>
+            <textarea id="copilotTask" class="copilot-textarea" aria-label="给助手发消息" rows="3" placeholder="输入指令，Enter 发送，Shift + Enter 换行">只读分析当前 PCB 和选中图元。</textarea>
+            <label class="check-box"><input id="copilotDrc" type="checkbox" checked />自动修复时检查 DRC</label>
+            <button id="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">发送 ↵</button>
+            <button id="btnStopAgent" class="btn btn-ghost full-btn hidden" type="button">停止生成</button>
           </div>
         </div>
       </section>
@@ -77,14 +82,14 @@
       <section class="card copilot-right">
         <div class="card-head">
           <div class="head-left">
-            <h2>2. Agent 执行结论与一键画布选中定位</h2>
+            <h2>检查结果</h2>
             <span id="copilotVerdict" class="pill neutral">待执行</span>
           </div>
           <button id="btnCopilotHighlightAll" class="mini-btn accent-mini" type="button" disabled>同步全部高亮框到画布</button>
         </div>
         <div id="copilotOutput" class="copilot-output">
           <div class="empty-msg">
-            在左侧直接对 AI Agent 下达自然语言指令或运行快捷实测工程。检出的涉铜走线、漂移安装孔或换网引脚，支持一键在您当前正在画板的嘉立创 PCB 画布上<strong>直接选中并缩放居中</strong>（调用官方 <code>eda.pcb_SelectControl.doSelectPrimitives</code> 与 <code>eda.dmt_EditorControl.zoomToSelectedPrimitives</code>）。
+            在左侧填写 PCB 路径并发送问题，或先试用示例。只看板时，请将外壳路径留空。
           </div>
         </div>
       </section>
@@ -151,7 +156,7 @@
           </div>
 
           <div class="field-group">
-            <span class="field-label">内腔截面与锁网门禁</span>
+            <span class="field-label">外壳截面与焊盘连接</span>
             <div class="grid-2">
               <label><span>STL 切片高度 Z (mm)</span><input id="sliceZ" type="text" value="0" /></label>
               <label><span>内腔探点 XY (mm)</span><input id="probeXY" type="text" value="0, 0" /></label>
@@ -187,7 +192,7 @@
       <section class="card result-col">
         <div class="card-head">
           <div class="head-left">
-            <h2>2. 截面叠图与门禁明细</h2>
+            <h2>2. 尺寸对比与检查明细</h2>
             <span id="verdictBadge" class="pill neutral">待验收</span>
             <span id="drcBadge" class="pill neutral">DRC 未测</span>
           </div>
@@ -220,12 +225,12 @@
           <div class="metric"><span>最小余量</span><strong id="mClearance">—</strong></div>
           <div class="metric"><span>越界面积</span><strong id="mOutside">—</strong></div>
           <div class="metric"><span>切片高度</span><strong id="mSlices">—</strong></div>
-          <div class="metric"><span>焊盘锁网</span><strong id="mNets">—</strong></div>
+          <div class="metric"><span>焊盘连接</span><strong id="mNets">—</strong></div>
         </div>
 
         <div class="ext-tabs">
           <button class="ext-tab active" data-tab="details" type="button">验收明细与定位</button>
-          <button class="ext-tab" data-tab="fingerprints" type="button">工程指纹 (SHA-256)</button>
+          <button class="ext-tab" data-tab="fingerprints" type="button">文件校验</button>
           <button class="ext-tab" data-tab="raw" type="button">原始 JSON</button>
           <button id="btnCopyJson" class="mini-btn copy-btn hidden" type="button">复制 JSON</button>
         </div>
@@ -235,7 +240,7 @@
             <div class="empty-msg">尚未运行验收。完成后将按截面余量、安装孔偏移与锁定焊盘分表展示，并支持逐项定位到视图或嘉立创画布。</div>
           </div>
           <div id="tab-fingerprints" class="ext-pane">
-            <div class="empty-msg">尚未生成输入 SHA-256 证据指纹。</div>
+            <div class="empty-msg">尚未生成文件校验信息。</div>
           </div>
           <div id="tab-raw" class="ext-pane">
             <pre id="detailBox" class="raw-pre">等待执行验收...</pre>
@@ -244,7 +249,7 @@
       </section>
     </main>
   </div>
-  <div id="extToast" class="toast hidden"></div>
+  <div role="status" id="extToast" class="toast hidden"></div>
   <!-- BUILD_SCRIPT -->
 </body>
 </html>

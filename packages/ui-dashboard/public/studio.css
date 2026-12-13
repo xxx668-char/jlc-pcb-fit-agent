@@ -1,0 +1,435 @@
+[hidden] {
+  display: none !important;
+}
+#boardPanes {
+  display: flex;
+  flex: 1;
+  min-height: 240px;
+  min-width: 0;
+}
+#boardPanes > * {
+  min-width: 0;
+}
+#boardPanes.dual {
+  gap: 2px;
+  background: #516174;
+}
+#boardPanes.dual .cad-stage-wrap {
+  order: -1;
+}
+#boardPanes.dual #assemblyInfo {
+  font-size: 10px;
+  bottom: 4px;
+  left: 4px;
+  right: 4px;
+}
+#boardPanes.dual .cad-statusbar {
+  font-size: 10px;
+}
+#boardPanes.dual #sceneStats {
+  display: none;
+}
+@media (max-width: 700px) {
+  #boardPanes.dual {
+    flex-direction: column;
+    min-height: 500px;
+  }
+}
+:root {
+  color-scheme: light;
+  --bg: #e6eaf0;
+  --surface: #fff;
+  --surface-2: #f4f7fa;
+  --surface-3: #e8eef5;
+  --border: #d4dde9;
+  --border-strong: #c1cee0;
+  --ink: #203451;
+  --ink-muted: #556985;
+  --ink-soft: #58708f;
+  --accent: #1263ce;
+  --radius: 4px;
+  --emerald: #087458;
+  --rose: #b72843;
+  --amber: #b95305;
+  --indigo: #5146bd;
+}
+.topbar {
+  background: #154987;
+  color: #fff;
+  min-height: 48px;
+  padding-block: 5px;
+}
+.topbar .brand-title,
+.topbar .brand-sub,
+.topbar .btn,
+.topbar .nav-tab,
+.topbar .icon-btn,
+.topbar .status-pill {
+  color: white;
+}
+.topbar .btn-ghost,
+.topbar .icon-btn,
+.topbar .nav-tab.active {
+  background: #ffffff12;
+  border-color: #ffffff40;
+}
+.topbar .nav-tab.active {
+  box-shadow: inset 0 -2px #9adaff;
+}
+.workspace-grid.active {
+  padding: 0;
+  gap: 0;
+}
+.workspace-grid .panel {
+  border-radius: 0;
+  box-shadow: none;
+}
+.copilot-pane,
+.inspector-pane,
+.viewport-panel {
+  min-width: 0;
+}
+.context-bar,
+.panel-header,
+.sub-tabs,
+.canvas-toolbar,
+.studio-tabs,
+.layer-manager {
+  background: #f1f5fa;
+}
+.context-bar,
+.composer {
+  padding: 9px 11px;
+}
+.studio-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font: 12px/1.5 var(--sans);
+  color: var(--ink);
+}
+.studio-fill {
+  flex: 1;
+}
+.studio-row button,
+#selectionBar button,
+#objects button,
+#keyHelp button {
+  font: inherit;
+  background: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  color: #21508d;
+  padding: 4px 7px;
+  border-radius: 3px;
+}
+.studio-row button:hover,
+#objects button:hover,
+.studio-row button.selected,
+#objects .selected,
+#keyHelp button {
+  background: #e2eeff;
+  color: #125bbc;
+  border-color: #c7ddf9;
+}
+.studio-row button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.studio-row select,
+.studio-row input,
+#objectSearch {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  background: white;
+  border: 1px solid #c8d4e5;
+  border-radius: 3px;
+  padding: 4px;
+  color: #173d6d;
+  accent-color: #176bd7;
+}
+.studio-tabs {
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+}
+.studio-tabs button {
+  border-radius: 0;
+  border-right-color: var(--border);
+  padding: 8px 10px;
+}
+.studio-tabs button.selected {
+  background: #fff;
+  box-shadow: inset 0 3px #176bd7;
+  color: #075cc1;
+  font-weight: 600;
+}
+.canvas-toolbar,
+.toolbar-left,
+.toolbar-right,
+.tool-group {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.canvas-toolbar {
+  background: #fff;
+  padding: 5px 9px;
+}
+#sketchTools,
+#assemblyTools,
+#editTools {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: #f9fbfe;
+}
+#assemblyTools label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+#assemblyTools input[type='range'] {
+  width: 74px;
+}
+#assemblyTools input[type='number'] {
+  width: 58px;
+}
+#assembly {
+  position: relative;
+  flex: 1;
+  min-height: 250px;
+  background: radial-gradient(ellipse at 48% 45%, #27394f, #0c1623);
+  overflow: hidden;
+}
+#assembly canvas {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#assemblyInfo {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  right: 10px;
+  color: #d8efff;
+  background: #0c1321ba;
+  padding: 7px;
+  font-size: 12px;
+  pointer-events: none;
+}
+#tree {
+  flex: 1;
+  min-height: 80px;
+  overflow: auto;
+  padding: 10px;
+}
+#objectSearch {
+  width: 100%;
+  padding: 7px;
+}
+#objects button,
+#objects strong {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#objects strong {
+  padding: 12px 7px 5px;
+  color: #617597;
+}
+#selectionBar {
+  background: #e5f0ff;
+  padding: 5px 10px;
+  color: #114f98;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#selectionBar button {
+  float: right;
+  padding: 0 5px;
+}
+#drawingStatus {
+  padding: 3px 9px;
+  background: #18487e;
+  color: #fff;
+  justify-content: space-between;
+}
+#drawingStatus button {
+  color: #fff;
+  background: #ffffff10;
+}
+#drawHint {
+  max-width: 80%;
+  overflow-wrap: anywhere;
+}
+#applyEdit:not(:disabled) {
+  background: #1464c8;
+  color: white;
+}
+#editTools {
+  background: #edf5ff;
+}
+#editLabel {
+  flex: 1;
+  min-width: 120px;
+  overflow-wrap: anywhere;
+}
+#inset {
+  flex: 1;
+  min-width: 75px;
+}
+#insetValue {
+  width: 90px;
+}
+.active-layer {
+  margin: 7px 0 12px;
+  gap: 2px;
+}
+.active-layer button {
+  padding: 4px 5px;
+}
+#innerLegend span {
+  cursor: pointer;
+  color: #385678;
+}
+#innerLegend .off {
+  opacity: 0.35;
+  text-decoration: line-through;
+}
+.cad-stage-wrap {
+  background: #101923 radial-gradient(#36465b 0.85px, transparent 1px) 0 0/16px 16px;
+}
+.cad-svg {
+  cursor: default;
+  touch-action: none;
+}
+.cad-svg.editing {
+  cursor: crosshair;
+}
+.cad-statusbar,
+.dim-hud,
+.ruler-hud {
+  background: #111e2ee8;
+  color: #dbeaff;
+  pointer-events: none;
+}
+.cad-statusbar * {
+  color: #dbeaff;
+}
+#keyHelp {
+  border: 1px solid #adc6e0;
+  max-width: min(500px, 90vw);
+  line-height: 1.8;
+  color: var(--ink);
+  border-radius: 6px;
+}
+#keyHelp::backdrop {
+  background: #11274377;
+}
+.hideBottom .gates-strip,
+.hideRight .inspector-pane,
+.hideLeft .copilot-pane {
+  display: none;
+}
+@media (min-width: 1091px) {
+  .hideLeft .workspace-grid.active {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+  .hideRight .workspace-grid.active {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+  .hideLeft.hideRight .workspace-grid.active {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .viewport-panel {
+    overflow-y: auto;
+  }
+}
+@media (max-width: 1090px) {
+  .workspace-grid.active {
+    grid-template-rows: minmax(690px, 78vh) minmax(640px, 82vh);
+  }
+}
+@media (max-width: 640px) {
+  .workspace-grid.active {
+    grid-template-rows: minmax(820px, 92vh) 620px minmax(620px, auto);
+  }
+}
+.topbar .nav-tabs {
+  background: #0f3c74;
+  border: 1px solid #426b9d;
+}
+.topbar .nav-tab.active {
+  background: #2b66aa;
+}
+#modelName,
+.sub-tab.active,
+.link-btn,
+.assistant-result strong,
+.chip-btn.active,
+.result-actions .btn:hover {
+  color: #0c54ae;
+}
+.assistant-result .measurement,
+.assistant-result details,
+.eco-act,
+.msg-agent,
+.eco-layer,
+.prop-table th {
+  color: #435e80;
+}
+.assistant-result details {
+  border-color: #cdd8e6;
+}
+.safety-note,
+.gate-card.warn .gate-badge,
+.slice-pill.fail,
+.eco-category {
+  color: #9c430d;
+}
+.kpi {
+  background: #ffffffc9;
+}
+.verdict-card.neutral .verdict-pill {
+  background: #dbeafe;
+  color: #164882;
+}
+.verdict-card.warn .verdict-pill {
+  color: white;
+}
+.assistant-result .result-actions .btn {
+  background: #eaf2fc;
+  color: #1558aa;
+  border-color: #b7cae1;
+}
+.result-actions .btn:hover {
+  background: #dae9fc;
+}
+#agentTask {
+  background: white;
+}
+.gate-card.pass .gate-badge,
+.slice-pill.pass {
+  color: #05765e;
+}
+#modelForm .btn-ghost {
+  color: #dae8ff;
+  background: #233449;
+}
+#modelForm .icon-btn {
+  color: white;
+  background: #263249;
+}
+#tree,
+#chatStream {
+  min-width: 0;
+}
+
+#documentBar{padding:3px 8px;background:#e8eef6;border-bottom:1px solid #ced9e8;min-width:0;flex:none}
+#documentBar button.selected{background:#fff;color:#1659ab;border-color:#bed3ec}
+#documents{display:flex;min-width:70px;flex:1;overflow:auto;scrollbar-width:thin}
+#documents button{max-width:156px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+#revisions{max-width:min(110px,31%);background:white}

@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { resolvedPath } from '../packages/fit-agent/src/evidence.js';
-import { createEdaCliClient, createIsolatedFormatClient, createProjectCopy, executeGatedRepair } from '../packages/eda-bridge/src/index.js';
+import { countDrcViolations, createEdaCliClient, createIsolatedFormatClient, createProjectCopy, executeGatedRepair } from '../packages/eda-bridge/src/index.js';
 import { createFitToolRegistry } from '../packages/fit-agent/src/tools.js';
 import { createRoundedRevB } from './pro-datum/rounded.mjs';
 
 const { values } = parseArgs({ options: {
   'live-drc': { type: 'boolean', default: false },
+  visible: {type:'boolean',default:false},
   out: { type: 'string', default: path.join(import.meta.dirname, 'results/live-eda-e2e-latest.json') },
 } });
 const runLiveDrc = values['live-drc'];
@@ -18,7 +19,7 @@ const out = path.resolve(values.out);
 const pro = path.join(import.meta.dirname, 'pro-datum');
 const dense = path.join(import.meta.dirname, 'four-layer-dense');
 const card = path.resolve(process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo');
-const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, cases: [] };
+const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, headless:!values.visible, cases: [] };
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
 
 async function protectSources(target) {
@@ -130,7 +131,7 @@ async function exerciseCopy(row, { id, root, oldRev, newRev, member, config, stl
   row.action = action;
   const repair = await executeGatedRepair({
     baselinePath, candidateProjectDir, candidatePcbMember: member, stlPath, rules, action, client, workDir,
-    runLiveDrc, headless: false,
+    runLiveDrc, headless: !values.visible, fallbackToVisible: false,
   });
   if (root === dense && newRev === 'RevB-inner-conflict') {
     const { status, committed, rolledBack, beforeSha256, afterSha256, conflicts, gates, reason } = repair;
@@ -152,7 +153,7 @@ async function exerciseCopy(row, { id, root, oldRev, newRev, member, config, stl
 
 async function runCase(spec, client, temp) {
   const { id, root, oldRev, newRev, member, config, stl } = spec;
-  const row = { id, passed: false };
+  const row = { id, passed: false, drcSnapshots: [] };
   report.cases.push(row);
   const start = Date.now();
   try {
@@ -164,7 +165,27 @@ async function runCase(spec, client, temp) {
     }
     row.sourceBefore = await snapshot(root, files);
     try {
-      await exerciseCopy(row, spec, client, temp);
+      // Record the native boolean independently from the no-regression verdict.
+      const observed = {
+        ...client,
+        async invoke(session, code, options) {
+          const result = await client.invoke(session, code, options);
+          if (options?.args?.pcbUuid && typeof result?.passed === 'boolean') {
+            const { totalViolations, categories } = countDrcViolations(result.details);
+            row.drcSnapshots.push({ pcbUuid: options.args.pcbUuid, passed: result.passed, totalViolations, categories });
+          }
+          return result;
+        },
+      };
+      await exerciseCopy(row, spec, observed, temp);
+      const expected = !runLiveDrc || spec.netOnly ? 0 : row.committed ? 2 : 1;
+      assert.equal(row.drcSnapshots.length, expected, '缺少原生 DRC 检查记录');
+      if (expected === 2) {
+        const [before, after] = row.drcSnapshots;
+        assert.equal(before.pcbUuid, after.pcbUuid);
+        assert.equal(before.totalViolations, row.gates.drc.beforeTotal);
+        assert.equal(after.totalViolations, row.gates.drc.afterTotal);
+      }
       row.passed = true;
     } finally {
       row.sourceAfter = await snapshot(root, files);
@@ -184,6 +205,8 @@ async function runCase(spec, client, temp) {
       console.error(id, '会话清理失败', error.message);
     }
     row.durationMs = Date.now() - start;
+    console.log(id, row.passed ? 'PASS' : 'FAIL', row.durationMs + ' ms', 'DRC',
+      row.drcSnapshots.map(s => s.totalViolations).join(' -> ') || '-');
   }
 }
 
@@ -231,6 +254,7 @@ try {
   console.error(report.error);
 }
 report.passedCases = report.cases.filter((row) => row.passed).length;
+report.drcSnapshotCount = report.cases.reduce((total, row) => total + (row.drcSnapshots?.length ?? 0), 0);
 report.skippedCases = report.cases.filter((row) => row.skipped).length;
 report.ok = !report.error && report.cases.length === 6 && report.cases.every((row) => row.passed || row.skipped);
 report.failedCases = report.cases.filter(row => !row.passed && !row.skipped).length;

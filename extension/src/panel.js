@@ -1,3 +1,5 @@
+import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
+const statusText = (status) => ({ pass: '通过', fail: '未通过', unknown: '待复核' })[status] ?? '未检查';
 import { analyze } from '../../packages/core-geometry/src/acceptance.js';
 import { loadFile, loadFolder } from '../../packages/core-geometry/src/inputs.js';
 import { offlineHtml } from '../../packages/core-geometry/src/report.js';
@@ -33,7 +35,7 @@ function escapeHtml(text) {
   return String(text ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
 
 function parseNums(text) {
@@ -138,9 +140,9 @@ function renderHoleRules() {
       <div class="grid-2">
         <label><span>对位基准</span>
           <select data-field="reference" class="select">
-            <option value="baseline"${rule.reference === 'baseline' ? ' selected' : ''}>旧板孔位 (baseline)</option>
-            <option value="case"${isCase ? ' selected' : ''}>外壳圆孔 (case)</option>
-            <option value="count"${isCount ? ' selected' : ''}>仅核对孔数 (count)</option>
+            <option value="baseline"${rule.reference === 'baseline' ? ' selected' : ''}>旧板孔位</option>
+            <option value="case"${isCase ? ' selected' : ''}>外壳圆孔</option>
+            <option value="count"${isCount ? ' selected' : ''}>仅核对孔数</option>
           </select>
         </label>
         <label><span>期望孔数</span><input data-field="count" type="number" min="1" step="1" value="${rule.count ?? 4}" /></label>
@@ -409,7 +411,7 @@ function renderSvg(resetZoom = false) {
   const r = out.result;
   if (r?.baseline?.outline_size_mm && r?.candidate?.outline_size_mm) {
     $('extDimHud').classList.remove('hidden');
-    $('extDimHud').textContent = `旧板 ${r.baseline.outline_size_mm[0]}×${r.baseline.outline_size_mm[1]} mm → 新板 ${r.candidate.outline_size_mm[0]}×${r.candidate.outline_size_mm[1]} mm`;
+    $('extDimHud').textContent = `旧板 ${dimensions(r.baseline.outline_size_mm)} mm → 新板 ${dimensions(r.candidate.outline_size_mm)} mm`;
   }
 
   const passed = r?.status === 'pass';
@@ -496,7 +498,7 @@ function renderStructuredDetails(r) {
         (c) => `
         <tr>
           <td class="mono">${c.z_mm} mm</td>
-          <td><span class="pill ${c.status}">${c.status.toUpperCase()}</span></td>
+          <td><span class="pill ${c.status}">${statusText(c.status)}</span></td>
           <td class="mono">${c.baseline?.clearance_mm ?? '—'} mm</td>
           <td class="mono">${c.candidate?.clearance_mm ?? '—'} mm</td>
           <td class="mono">${c.candidate?.outside_area_mm2 ?? '—'} mm²</td>
@@ -522,8 +524,8 @@ function renderStructuredDetails(r) {
           rows.push(`
             <tr>
               <td>${escapeHtml(h.name)} #${idx + 1}</td>
-              <td><span class="pill ${m.status}">${m.status.toUpperCase()}</span></td>
-              <td class="mono">${m.nearest_candidate_id ?? '—'}</td>
+              <td><span class="pill ${m.status}">${statusText(m.status)}</span></td>
+              <td class="mono">${escapeHtml(m.nearest_candidate_id ?? '—')}</td>
               <td class="mono">${m.offset_mm ?? '—'} mm</td>
               <td>${xyAttr ? `<button type="button" class="mini-btn" ${xyAttr}>定位</button>` : '—'}</td>
             </tr>`);
@@ -532,7 +534,7 @@ function renderStructuredDetails(r) {
         rows.push(`
           <tr>
             <td>${escapeHtml(h.name)}</td>
-            <td><span class="pill ${h.status}">${h.status.toUpperCase()}</span></td>
+            <td><span class="pill ${h.status}">${statusText(h.status)}</span></td>
             <td class="mono" colspan="2">孔数 ${h.candidate_count ?? '—'} / 预期 ${h.expected_count ?? '—'}</td>
             <td>—</td>
           </tr>`);
@@ -555,7 +557,7 @@ function renderStructuredDetails(r) {
       .join('');
     sections.push(`
       <div class="detail-section">
-        <h4>专业版焊盘锁网（已查 ${pn.checked ?? 0} 引脚 · 结论 <span class="pill ${pn.status}">${pn.status.toUpperCase()}</span>）</h4>
+        <h4>焊盘连接（已查 ${pn.checked ?? 0} 引脚 · 结论 <span class="pill ${pn.status}">${statusText(pn.status)}</span>）</h4>
         ${chRows ? `<table class="res-table"><thead><tr><th>引脚</th><th>旧版网络</th><th>新版网络</th></tr></thead><tbody>${chRows}</tbody></table>` : '<div class="file-meta">全部锁定焊盘网络 0 变动。</div>'}
       </div>`);
   }
@@ -573,8 +575,8 @@ function renderStructuredDetails(r) {
     <table class="res-table">
       <thead><tr><th>输入项</th><th>尺寸 / 规格</th><th>SHA-256 校验指纹</th></tr></thead>
       <tbody>
-        <tr><td>旧版基线 (${escapeHtml(r.baseline?.source)})</td><td class="mono">${r.baseline?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.baseline?.source_sha256)}</td></tr>
-        <tr><td>新版候选 (${escapeHtml(r.candidate?.source)})</td><td class="mono">${r.candidate?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.candidate?.source_sha256)}</td></tr>
+        <tr><td>旧板 (${escapeHtml(r.baseline?.source)})</td><td class="mono">${r.baseline?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.baseline?.source_sha256)}</td></tr>
+        <tr><td>新板 (${escapeHtml(r.candidate?.source)})</td><td class="mono">${r.candidate?.outline_size_mm?.join('×') ?? '—'} mm</td><td class="mono">${escapeHtml(r.candidate?.source_sha256)}</td></tr>
         <tr><td>外壳模型 (${escapeHtml(r.case_file)})</td><td class="mono">Z=${(r.stl_section_z_mm ?? []).join(',')} mm</td><td class="mono">${escapeHtml(r.case_sha256)}</td></tr>
       </tbody>
     </table>`;
@@ -597,13 +599,13 @@ $('btnAnalyze').addEventListener('click', async () => {
 
     const vb = $('verdictBadge');
     vb.className = `pill ${r.status}`;
-    vb.textContent = r.status.toUpperCase();
+    vb.textContent = statusText(r.status);
 
     const cavs = r.cavity_checks ?? [];
     $('mClearance').textContent = cavs.length ? `${Math.min(...cavs.map((c) => c.candidate?.clearance_mm ?? 0))} mm` : '—';
     $('mOutside').textContent = cavs.length ? `${Math.max(...cavs.map((c) => c.candidate?.outside_area_mm2 ?? 0))} mm²` : '—';
     $('mSlices').textContent = (r.stl_section_z_mm ?? []).join(', ') + ' mm';
-    $('mNets').textContent = r.pad_net_check ? `${r.pad_net_check.changes?.length ?? 0} 变动` : '未锁网';
+    $('mNets').textContent = r.pad_net_check ? `${r.pad_net_check.changes?.length ?? 0} 变动` : '未检查';
 
     $('detailBox').textContent = JSON.stringify(r, null, 2);
     renderStructuredDetails(r);
@@ -611,7 +613,7 @@ $('btnAnalyze').addEventListener('click', async () => {
     $('btnSaveJson').disabled = false;
     $('btnHighlight').disabled = state.markers.length === 0;
     renderSvg(true);
-    toast(`验收完成：${r.status.toUpperCase()}`);
+    toast(`验收完成：${statusText(r.status)}`);
   } catch (err) {
     toast(`验收出错：${err.message}`);
   }
@@ -675,32 +677,45 @@ document.querySelectorAll('.mode-btn').forEach((btn) => {
   });
 });
 
-async function copilotRequest(endpoint, method = 'GET', bodyObj = null) {
-  const base = ($('agentServerUrl')?.value || copilotState.baseUrl).replace(/\/+$/, '');
-  const url = `${base}${endpoint}`;
-  const bodyStr = bodyObj ? JSON.stringify(bodyObj) : undefined;
-  const headers = bodyObj ? { 'Content-Type': 'application/json' } : {};
+function serviceBase() {
+  const url = new URL($('agentServerUrl').value.trim());
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('请填写本机服务地址');
+  }
+  return url.origin;
+}
+async function copilotRequest(endpoint) {
+  const url = serviceBase() + endpoint;
   try {
-    const res = await fetch(url, { method, headers, body: bodyStr });
-    return await res.json();
-  } catch (fetchErr) {
+    return await (await fetch(url)).json();
+  } catch (err) {
     const host = edaHost();
-    if (host?.sys_ClientUrl?.request) {
-      const res = await host.sys_ClientUrl.request(url, method, bodyStr, { headers });
-      return JSON.parse(await res.text());
-    }
-    throw fetchErr;
+    if (!host?.sys_ClientUrl?.request) throw err;
+    const res = await host.sys_ClientUrl.request(url, 'GET');
+    return JSON.parse(await res.text());
   }
 }
+const post = (endpoint, body, signal) => postJson(serviceBase() + endpoint, body, signal);
+const models = setupModels(post, toast);
 
+import {watchCanvas} from './binding.js';
+const canvas=watchCanvas({host:edaHost(),post,toast,refresh:refreshCanvasContext,reset(){
+  $('copilotOutput').replaceChildren();
+  $('btnCopilotHighlightAll').disabled=true;
+  copilotState.lastPayload=null;
+  $('copilotVerdict').textContent='待刷新';
+}});
+let refreshing=false;
 async function refreshCanvasContext() {
+  if(refreshing)return;
   const box = $('canvasCtxBox');
   const host = edaHost();
   if (!host) {
-    box.innerHTML = '当前在独立浏览器预览模式（导入 <code>.eext</code> 到嘉立创 EDA 专业版后可直接读取并选中真机画布图元）。';
+    box.innerHTML = '浏览器预览中。在嘉立创中打开助手即可定位到画布。';
     return;
   }
   try {
+    refreshing=true;
     const proj = (await host.dmt_Project?.getCurrentProjectInfo?.()) ?? null;
     const doc = (await host.dmt_SelectControl?.getCurrentDocumentInfo?.()) ?? null;
     let selIds = [];
@@ -711,16 +726,20 @@ async function refreshCanvasContext() {
     } catch {
       selIds = [];
     }
+    canvas.observe(proj,doc,selIds);
     box.innerHTML =
       `<div><strong>当前工程</strong>：${escapeHtml(proj?.friendlyName || proj?.name || '未打开工程')}</div>` +
-      `<div><strong>活动文档</strong>：${escapeHtml(doc?.name || doc?.title || '无活动 PCB')}</div>` +
-      `<div><strong>画布选中图元</strong>：${selIds.length ? escapeHtml(selIds.slice(0, 6).join(', ')) : '无（可在画布点选后向 Agent 提问）'}</div>`;
+      `<div><strong>活动文档</strong>：${escapeHtml(doc?.name || doc?.title || doc?.uuid || '无活动 PCB')}</div>` +
+      `<div><strong>画布选中图元</strong>：${selIds.length ? escapeHtml(selIds.slice(0, 6).join(', ')) : '无（可在画布点选后向助手提问）'}</div>`;
   } catch (err) {
+    canvas.observe(null,null);
     box.textContent = `读取嘉立创画布状态失败：${err?.message || err}`;
-  }
+  } finally { refreshing=false; }
 }
 
-async function selectOnLiveCanvas({ primitiveId = '', netName = '', markers = [] } = {}) {
+async function selectOnLiveCanvas({ primitiveIds = [], netName = '', markers = [] } = {}) {
+  const primitiveId = primitiveIds[0];
+  if (!primitiveId && !netName && !markers.length) return toast('此项没有可选中的位置');
   const host = edaHost();
   if (!host) {
     toast('请在嘉立创 EDA 专业版客户端中使用画布选中定位');
@@ -729,28 +748,33 @@ async function selectOnLiveCanvas({ primitiveId = '', netName = '', markers = []
   try {
     if (markers?.length && host.dmt_EditorControl?.generateIndicatorMarkers) {
       await host.dmt_EditorControl.removeIndicatorMarkers?.();
-      await host.dmt_EditorControl.generateIndicatorMarkers(
+      const marked = await host.dmt_EditorControl.generateIndicatorMarkers(
         markers,
         { r: 255, g: 60, b: 60, alpha: 1 },
         2,
         !primitiveId && !netName
       );
+      if (!marked) throw new Error('未能添加问题标记，请确认当前 PCB 图页。');
     }
     if (host.pcb_SelectControl) {
       await host.pcb_SelectControl.clearSelected?.();
       if (primitiveId && host.pcb_SelectControl.doSelectPrimitives) {
-        await host.pcb_SelectControl.doSelectPrimitives([primitiveId]);
+        const ok = await host.pcb_SelectControl.doSelectPrimitives(primitiveIds);
+        const actual = await host.pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId();
+        if (!ok || !primitiveIds.every(id => actual?.includes(id))) throw new Error('未选中指定图元，请确认当前 PCB 图页。');
         await host.dmt_EditorControl?.zoomToSelectedPrimitives?.();
         toast(`已在嘉立创画布选中并缩放至图元 ${primitiveId}`);
         return;
       }
       if (netName && host.pcb_SelectControl.doCrossProbeSelect) {
-        await host.pcb_SelectControl.doCrossProbeSelect([], [], [netName], true, true);
+        const ok = await host.pcb_SelectControl.doCrossProbeSelect([], [], [netName], true, true);
+        if (!ok) throw new Error('未选中指定网络，请确认当前 PCB 图页。');
         toast(`已在嘉立创画布高亮网络 ${netName}`);
         return;
       }
     }
-    toast('已在嘉立创画布刷新高亮标记');
+    toast(markers.length && host.dmt_EditorControl?.generateIndicatorMarkers
+      ? '已在嘉立创画布刷新高亮标记' : '当前画布不支持此操作');
   } catch (err) {
     toast(`画布定位失败：${err?.message || err}`);
   }
@@ -759,64 +783,45 @@ async function selectOnLiveCanvas({ primitiveId = '', netName = '', markers = []
 function renderCopilotResult(data) {
   copilotState.lastPayload = data;
   const vb = $('copilotVerdict');
-  const st = data.finalStatus || 'done';
-  const isPendingDrc = st === 'unknown' && data.repair?.committed === true;
-  vb.className = `pill ${st === 'pass' || st === 'repaired' ? 'pass' : st === 'fail' ? 'fail' : 'neutral'}`;
-  vb.textContent = isPendingDrc ? '待终验 DRC' : st.toUpperCase();
-  $('btnCopilotHighlightAll').disabled = !(data.markers?.length > 0);
-
+  const [tone, status] = verdict(data);
+  vb.className = 'pill ' + tone;
+  vb.textContent = status;
+  $('btnCopilotHighlightAll').disabled = !data.markers?.length;
   const out = $('copilotOutput');
-  const blocks = [];
-  blocks.push(`
-    <div class="copilot-card ${st === 'pass' || st === 'repaired' ? 'pass' : st === 'fail' ? 'fail' : 'warn'}">
-      <div class="copilot-card-head">
-        <span>Agent 综合结论</span>
-        <span>${data.durationMs ?? 0} ms</span>
-      </div>
-      <div>${escapeHtml(data.summary || `执行完成：${st.toUpperCase()}`)}</div>
-    </div>
-  `);
-
-  const ecos = data.ecoItems ?? [];
-  if (ecos.length) {
-    ecos.forEach((item, idx) => {
-      const cleanId =
-        item.primitiveId && !String(item.primitiveId).includes('OUTLINE') && !String(item.primitiveId).includes('.')
-          ? item.primitiveId
-          : '';
-      const cleanNet =
-        item.netName && item.netName !== '-' && item.netName !== '(无网络)'
-          ? String(item.netName).split('→').at(-1).trim()
-          : '';
-      blocks.push(`
-        <div class="copilot-card ${item.severity === 'critical' ? 'fail' : 'warn'}">
-          <div class="copilot-card-head">
-            <span>${escapeHtml(item.category || '人工复核项')}</span>
-            <span>${escapeHtml(item.netName || '-')}</span>
-          </div>
-          <div class="copilot-card-meta">图元: ${escapeHtml(item.primitiveId || '-')} · 层: ${escapeHtml(String(item.layerId ?? '-'))}</div>
-          <div>${escapeHtml(item.message || '')}</div>
-          <div class="copilot-card-meta" style="margin-top:4px;">${escapeHtml(item.action || '')}</div>
-          <div class="copilot-card-actions">
-            <button type="button" class="mini-btn accent-mini" data-sel-idx="${idx}" data-prim="${escapeHtml(cleanId)}" data-net="${escapeHtml(cleanNet)}">🎯 在当前嘉立创画布选中并缩放</button>
-          </div>
-        </div>
-      `);
-    });
-  } else {
-    blocks.push('<div class="copilot-card pass">当前无阻断性人工 ECO 项，全部验收约束满足。</div>');
-  }
-
-  out.innerHTML = blocks.join('');
-  out.querySelectorAll('[data-sel-idx]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      selectOnLiveCanvas({
-        primitiveId: btn.dataset.prim || '',
-        netName: btn.dataset.net || '',
-        markers: data.markers ?? [],
-      })
-    );
+  const base = serviceBase();
+  const card = resultCard(data, { base, post: (url, body) => postJson(base + url, body),
+    async onCommit(proposalId){
+      const snapshot=canvas.snapshot();
+      const result=await postJson(base+'/api/studio/commit',{proposalId});
+      snapshot.check();
+      if(copilotState.lastPayload===data)renderCopilotResult(result);
+    },
+    toast, locate: selectOnLiveCanvas, saveOutputFile });
+  const checks = document.createElement('div');
+  checks.className = 'check-strip';
+  ['① 文件格式检查', '② 外壳与孔位核对', '③ 嘉立创 DRC 检查'].forEach((name, i) => {
+    const gate = data.repair?.gates?.[['format', 'geometry', 'drc'][i]];
+    const label = document.createElement('span');
+    const state = gate?.skipped || gate?.scope==='pcb-only' ? '未检查' : gate ? (gate.passed ? '通过' : '未通过')
+      : i === 1 ? statusText(data.analysis?.result?.status) : '未检查';
+    label.textContent = name + ' · ' + state;
+    checks.append(label);
   });
+  out.replaceChildren(card, checks);
+  if (data.ecoItems?.length) {
+    const heading = document.createElement('strong');
+    heading.textContent = '待处理问题';
+    out.append(heading);
+  }
+  for (const item of data.ecoItems ?? []) {
+    const row = document.createElement('div');
+    row.className = 'copilot-card warn';
+    row.innerHTML = '<strong>' + escapeHtml(issueName(item)) + '</strong><p>' +
+      escapeHtml(plain(item.message)) + '</p><p>' + escapeHtml(plain(item.action)) +
+      '</p><button class="mini-btn">🎯 在嘉立创选中问题位置</button>';
+    row.querySelector('button').onclick = () => selectOnLiveCanvas(targetFor(item, data));
+    out.append(row);
+  }
 }
 
 async function pingCopilotServer() {
@@ -828,17 +833,15 @@ async function pingCopilotServer() {
       copilotRequest('/api/scenarios'),
     ]);
     copilotState.connected = Boolean(st?.ok);
-    txt.textContent = `已连接 Fit-Agent v${st.version || '0.5.0'}（${(pv.providers || []).length} 厂商就绪）`;
-    $('copilotProvider').innerHTML = (pv.providers || [])
-      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`)
-      .join('');
+    txt.textContent = '已连接本地服务 · 连接设置';
+    models.setProviders(pv.providers);
     $('copilotScenarioSelect').innerHTML = (sc.scenarios || [])
-      .map((s) => `<option value="${escapeHtml(s.id)}">[${escapeHtml(s.badge)}] ${escapeHtml(s.title)}</option>`)
+      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(plain(s.title))}</option>`)
       .join('');
-    toast('已连接本地 Fit-Agent 服务');
+    copilotState.baseUrl = serviceBase();
   } catch {
     copilotState.connected = false;
-    txt.textContent = '未连接到本地服务（请先在终端运行 npm run ui:start，或切换至「离线几何精测」模式）';
+    txt.textContent = '未连接到本地服务（请先在终端运行 npm run ui:start，或切换至「本地检查与孔位设置」模式）';
   }
 }
 
@@ -852,42 +855,50 @@ $('btnCopilotHighlightAll')?.addEventListener('click', () => {
 
 $('btnRunCopilotScenario')?.addEventListener('click', async () => {
   const scenarioId = $('copilotScenarioSelect')?.value;
-  if (!scenarioId) return toast('请先连接本地 Fit-Agent 服务');
+  if (!scenarioId) return toast('请先连接本地服务');
   try {
-    const data = await copilotRequest('/api/run-scenario', 'POST', { scenarioId });
+    $('btnRunCopilotScenario').disabled = $('btnRunCopilotAgent').disabled = true;
+    const data = await post('/api/run-scenario', { scenarioId });
     if (!data.ok) throw new Error(data.error || '执行失败');
     renderCopilotResult(data);
-    toast(`场景执行完成：${data.finalStatus}`);
+    toast(verdict(data)[1]);
   } catch (err) {
     toast(`执行失败：${err.message}`);
+  } finally {
+    $('btnRunCopilotScenario').disabled = $('btnRunCopilotAgent').disabled = false;
   }
 });
 
-$('btnRunCopilotAgent')?.addEventListener('click', async () => {
-  const btn = $('btnRunCopilotAgent');
-  btn.disabled = true;
-  btn.textContent = 'Fit-Agent 执行中...';
-  try {
-    const data = await copilotRequest('/api/run-agent', 'POST', {
-      task: $('copilotTask').value.trim(),
-      provider: $('copilotProvider').value,
-      model: $('copilotModel').value.trim() || undefined,
-      oldPath: $('copilotOldPath').value.trim(),
-      newProjectDir: $('copilotNewDir').value.trim(),
-      stlPath: $('copilotStlPath').value.trim(),
-      rulesPath: $('copilotRulesPath').value.trim(),
-      runLiveDrc: false,
-    });
-    if (!data.ok) throw new Error(data.error || '执行失败');
+$('movePart').onclick=async()=>{
+  try{
+    const snapshot=canvas.snapshot();
+    const r=await post('/api/run-agent',{binding:snapshot.binding,provider:'mock',task:'只读查看器件',readOnly:true,newProjectDir:$('copilotNewDir').value.trim()});
+    snapshot.check();
+    const part=r.selection?.filter(p=>p.kind==='components');
+    if(part?.length!==1)return toast('请先在画布选中一个器件');
+    const input=$('copilotTask');
+    input.value='将 '+part[0].designator+' 移至 ('+part[0].xyMm.join(', ')+') mm';
+    input.oninput();input.focus();input.setSelectionRange(input.value.indexOf('(')+1,input.value.indexOf(')'));
+  }catch(e){toast(e.message)}
+};
+$('btnRunCopilotAgent').onclick = setupComposer({
+  input: $('copilotTask'), send: $('btnRunCopilotAgent'), stop: $('btnStopAgent'), toast,
+  lock: [$('btnRunCopilotScenario'), $('agentServerUrl'), $('bindCanvas'), $('releaseCanvas'), ...canvas.paths.map($)],
+  async submit(task, signal) {
+    const snapshot=canvas.snapshot();
+    const data = await postJson(serviceBase()+'/api/run-agent', {
+      binding:snapshot.binding,
+      allowSketch:true,
+      readOnly:!$('copilotStlPath').value.trim()||!/修复|修补|改板|移动|移至|移到|内缩|裁切|纠偏|repair|inset|trim|move/i.test(task),
+      task, ...models.config(), oldPath: $('copilotOldPath').value.trim(),
+      newProjectDir: $('copilotNewDir').value.trim(), stlPath: $('copilotStlPath').value.trim(),
+      rulesPath: $('copilotRulesPath').value.trim(), runLiveDrc: $('copilotDrc').checked,
+    }, signal, msg=>$('copilotVerdict').textContent=msg);
+    signal.throwIfAborted();
+    snapshot.check();
     renderCopilotResult(data);
-    toast(`Fit-Agent 闭环完成：${data.finalStatus}`);
-  } catch (err) {
-    toast(`Agent 执行失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '启动 Fit-Agent 副驾执行';
-  }
+  },
 });
 
 refreshCanvasContext();
-pingCopilotServer();
+pingCopilotServer().then(()=>{if(edaHost()&&copilotState.connected)canvas.bind();});

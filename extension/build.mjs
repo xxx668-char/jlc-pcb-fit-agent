@@ -21,7 +21,7 @@ const common = {
   format: 'iife',
 };
 
-const [, panelBundle, html, css] = await Promise.all([
+const [, panelBundle, html, css, sharedCss] = await Promise.all([
   esbuild.build({
     ...common,
     entryPoints: ['src/index.js'],
@@ -36,11 +36,12 @@ const [, panelBundle, html, css] = await Promise.all([
   }),
   readFile(path.join(__dirname, 'src/panel.html'), 'utf8'),
   readFile(path.join(__dirname, 'src/panel.css'), 'utf8'),
+  readFile(path.join(__dirname, '../packages/ui-dashboard/public/assistant-ui.css'), 'utf8'),
 ]);
 
 const inlineJs = panelBundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const page = html
-  .replace('<!-- BUILD_STYLE -->', () => `<style>${css}</style>`)
+  .replace('<!-- BUILD_STYLE -->', () => `<style>${css}\n${sharedCss}</style>`)
   .replace('<!-- BUILD_SCRIPT -->', () => `<script>${inlineJs}</script>`);
 
 await mkdir(path.join(__dirname, 'iframe'), { recursive: true });

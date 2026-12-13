@@ -186,7 +186,7 @@ export async function analyze(oldDocument, newDocument, shell, inputRules) {
     result.status = checks.some((item) => item.status === 'fail') ? 'fail'
       : checks.some((item) => item.status === 'unknown') ? 'unknown' : 'pass';
     const pictured = cavityPlots.find((plot) => plot.status === 'fail') ?? cavityPlots[0];
-    return { result, plot: { baseline: oldPlaced.points, candidate: newPlaced.points, cavity: pictured ?? null,
+    return { result, plot: { baseline: oldPlaced.points, candidate: newPlaced.points, cavity: pictured ?? null, sections: cavityPlots,
       targets: result.hole_checks.flatMap((rule) => rule.measurements ?? []) } };
   } catch (error) {
     return { result: { ...result, error: failureText(error) }, plot: null };

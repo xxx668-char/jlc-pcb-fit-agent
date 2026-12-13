@@ -1,14 +1,23 @@
 {
   "name": "jlc-pcb-fit-agent-ext",
   "uuid": "9f4b2c71e8034a5db16f2a904c3e812a",
-  "displayName": "JLC-PCB-Fit AI Agent 板壳副驾",
-  "description": "面向嘉立创 EDA 专业版的 AI Agent 板壳装配副驾：直连本地 Fit-Agent 对话定位画布图元、离线几何精测、圆孔规则配置与原生 DRC 门禁",
-  "version": "0.5.0",
+  "displayName": "JLC-PCB-Fit AI 改板助手",
+  "description": "在嘉立创 EDA 专业版中查看 PCB、核对外壳和安装孔、检查 DRC，并在副本中修改板子。",
+  "version": "1.0.0",
   "publisher": "JLC-PCB-Fit-Agent",
-  "engines": { "eda": "^4.1.0" },
+  "engines": {
+    "eda": "^4.1.0"
+  },
   "license": "MIT",
   "categories": "Other",
-  "keywords": ["PCB", "STL", "装配验收", "AI Agent", "Copilot", "DRC"],
+  "keywords": [
+    "PCB",
+    "STL",
+    "装配验收",
+    "AI Agent",
+    "Copilot",
+    "DRC"
+  ],
   "activationEvents": {},
   "entry": "./dist/index",
   "dependentExtensions": {},
@@ -16,28 +25,44 @@
     "home": [
       {
         "id": "fitAgentHome",
-        "title": "AI 板壳副驾",
+        "title": "AI 改板助手",
         "menuItems": [
-          { "id": "fitAgentHomeOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" }
+          {
+            "id": "fitAgentHomeOpen",
+            "title": "打开 AI 改板助手面板",
+            "registerFn": "openFitWorkbench"
+          }
         ]
       }
     ],
     "sch": [
       {
         "id": "fitAgentSch",
-        "title": "AI 板壳副驾",
+        "title": "AI 改板助手",
         "menuItems": [
-          { "id": "fitAgentSchOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" }
+          {
+            "id": "fitAgentSchOpen",
+            "title": "打开 AI 改板助手面板",
+            "registerFn": "openFitWorkbench"
+          }
         ]
       }
     ],
     "pcb": [
       {
         "id": "fitAgentPcb",
-        "title": "AI 板壳副驾",
+        "title": "AI 改板助手",
         "menuItems": [
-          { "id": "fitAgentPcbOpen", "title": "打开 AI Agent 板壳副驾面板", "registerFn": "openFitWorkbench" },
-          { "id": "fitAgentPcbClear", "title": "清除画布高亮标记", "registerFn": "clearMarkers" }
+          {
+            "id": "fitAgentPcbOpen",
+            "title": "打开 AI 改板助手面板",
+            "registerFn": "openFitWorkbench"
+          },
+          {
+            "id": "fitAgentPcbClear",
+            "title": "清除画布高亮标记",
+            "registerFn": "clearMarkers"
+          }
         ]
       }
     ]

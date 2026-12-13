@@ -79,7 +79,7 @@ export function createConstraintLedger(initial = {}) {
     const outcome = state.repairOutcome;
     return JSON.stringify({
       task: truncate(state.task, 500),
-      inputs: state.inputs,
+        inputs: { candidateSha256: state.inputs.candidateSha256, baselineSha256: state.inputs.baselineSha256 },
       constraints: state.constraints,
       plan: state.plan.map(({ id, title, status }) => ({ id, title: truncate(title, 120), status })),
       traceCount: state.trace.length,

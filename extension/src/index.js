@@ -3,12 +3,15 @@ const windowId = 'jlc-pcb-fit-agent-workbench';
 export function activate() {}
 
 export async function openFitWorkbench() {
-  if (await eda.sys_IFrame.isIFrameAlreadyExist(windowId)) {
+  if (await eda.sys_IFrame.isIFrameAlreadyExist?.(windowId)) {
     return eda.sys_IFrame.showIFrame(windowId);
   }
-  return eda.sys_IFrame.openIFrame('/iframe/index.html', 1180, 740, windowId, {
-    title: 'JLC-PCB-Fit v0.5 · AI Agent 板壳副驾与门禁工作台',
+  return eda.sys_IFrame.openIFrame('/iframe/index.html', 390, 720, windowId, {
+    title: 'AI 改板助手',
     maximizeButton: true,
+    minimizeButton: true,
+    minimizeStyle: 'collapsed',
+    grayscaleMask: false,
   });
 }
 

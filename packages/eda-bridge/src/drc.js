@@ -136,7 +136,7 @@ export function compareFormatValidation(before, after, patchedRecordIds = []) {
   };
 }
 
-const runPcbChecks = `
+export const runPcbChecks = `
   const { pcbUuid, readyTimeoutMs } = __CLI__.args;
   const tabId = await eda.dmt_EditorControl.openDocument(pcbUuid);
   if (!tabId || await eda.dmt_EditorControl.waitForDocumentReady(tabId, readyTimeoutMs) !== true) {
@@ -147,8 +147,63 @@ const runPcbChecks = `
   return { passed, details };
 `;
 
-export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbUuid, headless = true,
-  fallbackToVisible = true, timeoutMs = 45000 } = {}) {
+const readActualEdit = `
+  const { pcbUuid, kind, ids, layer, net, componentId } = __CLI__.args;
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if(doc?.uuid!==pcbUuid)throw Error('PCB changed during inspection');
+  if(kind==='fill'){
+    const p=(await eda.pcb_PrimitiveFill.getAll()).find(x=>ids.includes(x.getState_PrimitiveId()));
+    return {id:p.getState_PrimitiveId(),layer:p.getState_Layer(),net:p.getState_Net(),polygon:p.getState_ComplexPolygon().getSource()};
+  }
+  const lines=(await eda.pcb_PrimitiveLine.getAll()).filter(p=>ids.includes(p.getState_PrimitiveId())).map(p=>({
+      id:p.getState_PrimitiveId(),net:p.getState_Net(),layer:p.getState_Layer(),width:p.getState_LineWidth(),
+      xy:[p.getState_StartX(),p.getState_StartY(),p.getState_EndX(),p.getState_EndY()]
+    }));
+  if(kind!=='move'){
+    const vias=(await eda.pcb_PrimitiveVia.getAll()).filter(p=>ids.includes(p.getState_PrimitiveId())).map(p=>({
+      id:p.getState_PrimitiveId(),net:p.getState_Net(),xy:[p.getState_X(),p.getState_Y()],diameter:p.getState_Diameter(),hole:p.getState_HoleDiameter()
+    }));
+    return {lines,vias};
+  }
+  const parts=await eda.pcb_PrimitiveComponent.getAll();
+  const part=parts.find(p=>p.getState_PrimitiveId()===componentId);
+  if(!part)throw Error('Missing component');
+  const pins=await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(componentId);
+  return { lines,id:part.getState_PrimitiveId(),xy:[part.getState_X(),part.getState_Y()],pins };
+`;
+
+export function verifyElectricalReadback(patch,actual){
+  const matches=(a,b,tol)=>Array.isArray(a)&&a.length===b.length&&b.every((v,i)=>Number.isFinite(a[i])&&Math.abs(a[i]-v)<=tol);
+  if(patch.kind==='fill'){
+    const values=actual?.polygon?.flat?.(3)?.filter(x=>x!=='L');
+    // Pro writes clockwise rings and exposes the polygon at 1e-4 mil precision.
+    const expected=patch.polygon.filter(x=>x!=='L');
+    const points=[0,2,4,6].map(i=>expected.slice(i,i+2));
+    const equal=values?.length===10&&matches(values.slice(8),values.slice(0,2),0.000051)&&
+      [points,points.slice().reverse()].some(ring=>ring.some((_,i)=>matches(values.slice(0,8),[...ring.slice(i),...ring.slice(0,i)].flat(),0.000051)));
+    if(actual?.id!==patch.recordIds[0]||actual.layer!==patch.layer||actual.net!==patch.net||!equal)throw Error('嘉立创铜区轮廓、层或网络不一致');
+    return {verified:true,fill:actual};
+  }
+  const checkItems=(wanted,got,check)=>wanted.length===(got?.length??0)&&wanted.every(p=>{
+    const q=got.find(x=>p.id===x.id);
+    return q&&q.net===p.net&&matches(q.xy,p.xy,0.00001)&&check(p,q);
+  });
+  if(!checkItems(patch.lines,actual?.lines,(p,q)=>q.layer===p.layer&&Math.abs(q.width*0.0254-p.widthMm)<0.00001)||
+     !checkItems(patch.vias??[],actual?.vias,(p,q)=>matches([q.hole,q.diameter],[p.hole,p.diameter],0.050001)))
+    throw Error('嘉立创实际导线、过孔、层、网络或线宽与建议不一致');
+  if(patch.kind!=='move')return {verified:true,lines:actual.lines,vias:actual.vias};
+  // The 4.1.126 ComponentPad serializer quantizes coordinates to 0.1 mil.
+  const pins=actual?.pins?.map(p=>({id:p.primitiveId,net:p.net??'',xy:[p.x,p.y]}));
+  if(actual?.id!==patch.componentId||!matches(actual.xy,patch.after_xy_mm.map(x=>x/0.0254),0.00001)
+    ||pins?.length!==patch.pins.length||!patch.pins.every(p=>{
+      const q=pins.find(o=>o.id===p.id);
+      return q?.net===p.net && matches(q.xy,p.xy.map(v=>v/0.0254),0.051);
+    })) throw Error('嘉立创实际器件坐标、焊盘或网络与建议不一致');
+  return {verified:true,lines:actual.lines,id:actual.id,xy:actual.xy,pins};
+}
+
+export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbUuid, expectedPatch, headless = true,
+  fallbackToVisible = false, timeoutMs = 45000 } = {}) {
   const opened = await client.openProject(projectEprj3Path, { headless, fallbackToVisible });
   try {
     const selected = pcbUuid !== undefined ? opened.pcbs.filter((pcb) => pcb.uuid === pcbUuid)
@@ -162,7 +217,13 @@ export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbU
       timeoutMs, args: { pcbUuid: pcb.uuid, readyTimeoutMs },
     });
     if (typeof result?.passed !== 'boolean') throw new Error('PCB DRC did not return a boolean gate result');
-    return { passed: result.passed, ...countDrcViolations(result.details), pcb, headless: opened.headless };
+    const snapshot = { passed: result.passed, ...countDrcViolations(result.details), pcb, headless: opened.headless };
+    if(expectedPatch) {
+      const {kind,recordIds:ids,net,layer,componentId}=expectedPatch;
+      const actual=await client.invoke(opened.sessionId,readActualEdit,{timeoutMs,args:{pcbUuid:pcb.uuid,kind,ids,net,layer,componentId}});
+      snapshot.nativeReadback=verifyElectricalReadback(expectedPatch,actual);
+    }
+    return snapshot;
   } finally {
     await client.closeSession(opened.sessionId);
   }

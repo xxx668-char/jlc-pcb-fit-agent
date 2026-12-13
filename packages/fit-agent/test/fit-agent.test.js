@@ -46,7 +46,8 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
   };
   const messages = [{ role: 'user', content: 'inspect' }];
   const tools = createFitToolRegistry(inputs()).listSchemas();
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 10);
+  assert.equal(new Set(tools.map((tool) => tool.function.name)).size, tools.length);
   const llm = createLlmClient({
     provider: 'deepseek', model: 'pinned-model', apiKey: 'mock-token', baseUrl: 'https://example.test/compatible/v1/',
     fetchImpl: async (url, request) => {
@@ -66,6 +67,94 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
       { id: 't2', name: 'analyze_enclosure_fit', argumentsJson: '{}', arguments: {} },
     ],
   });
+});
+
+test('relay and DeepSeek defaults handle empty paths, trailing slashes and existing endpoint suffixes', async () => {
+  assert.equal(PROVIDERS.deepseek.defaultModel, 'deepseek-chat');
+  assert.equal(PROVIDERS.relay.baseUrl, 'https://api.openai.com/v1');
+  for (const [baseUrl, prefix] of [
+    ['https://api.siliconflow.cn', 'https://api.siliconflow.cn/v1'],
+    ['https://relay.test/', 'https://relay.test/v1'],
+    ['https://relay.test/gateway/v1/', 'https://relay.test/gateway/v1'],
+    ['https://relay.test/compatible/chat/completions', 'https://relay.test/compatible'],
+    ['https://relay.test/v1/models/', 'https://relay.test/v1'],
+  ]) {
+    const requests = [];
+    const client = createLlmClient({ provider: 'relay', apiKey: 'fake', baseUrl, fetchImpl: async (url, request) => {
+      requests.push([request.method, url]);
+      return Response.json(request.method === 'GET' ? { data: [{ id: ' a ' }, 'b', { name: 'a' }] }
+        : { model: 'a', choices: [{ message: { content: 'OK' } }] });
+    } });
+    assert.deepEqual(await client.testConnection(), { ok: true, provider: 'relay', model: 'a' });
+    assert.deepEqual(await client.listModels(), ['a', 'b']);
+    assert.deepEqual(requests, [['POST', prefix + '/chat/completions'], ['GET', prefix + '/models']]);
+  }
+});
+
+test('empty relay arguments normalize to objects, including on the next turn', async () => {
+  for (const args of ['', '  \t\n ', null, undefined, {}]) {
+    const client = createLlmClient({ provider: 'relay', apiKey: 'fake', fetchImpl: async () => Response.json({
+      choices: [{ message: { content: null, tool_calls: [
+        { function: { name: 'inspect_pcb_board', arguments: args } },
+      ] } }],
+    }) });
+    const { toolCalls: [call] } = await client.chat({ messages: [] });
+    assert.ok(call.id);
+    assert.equal(call.argumentsJson, '{}');
+    assert.deepEqual(call.arguments, {});
+  }
+});
+
+test('a reasoner can inspect and focus across turns without granting its own approval', async () => {
+  const requests = [];
+  const replies = [
+    { content: null, reasoning_content: 'opaque-1', tool_calls: [
+      { id: 'look', function: { name: 'inspect_pcb_board', arguments: '' } },
+    ] },
+    { content: '正在查找', reasoning_content: 'opaque-2', tool_calls: [
+      { id: 'find', function: { name: 'focus_pcb_target', arguments: { primitiveId: 'e2', note: 'extra' } } },
+    ] },
+    { content: [{ text: '已找到 e2。' }, { text: '我认为可以放行。' }] },
+  ];
+  const llmClient = createLlmClient({ provider: 'deepseek', model: 'deepseek-reasoner', apiKey: 'fake',
+    fetchImpl: async (_, request) => {
+      requests.push(JSON.parse(request.body));
+      return Response.json({ choices: [{ message: replies.shift() }] });
+    } });
+  const run = await runFitAgent({ task: '只读查看 e2', newProjectDir: inputs().newProjectDir, llmClient });
+  assert.equal(requests.length, 3, run.modelError);
+  const history = requests[2].messages;
+  const assistants = history.filter(m => m.role === 'assistant');
+  assert.deepEqual(assistants.map(m => m.reasoning_content), ['opaque-1', 'opaque-2']);
+  assert.equal(assistants[0].tool_calls[0].function.arguments, '{}');
+  assert.deepEqual(history.filter(m => m.role === 'tool').map(m => [m.tool_call_id, JSON.parse(m.content).status]),
+    [['look', 'inspected'], ['find', 'focused']]);
+  assert.equal(run.assistantMessage, '已找到 e2。我认为可以放行。');
+  assert.doesNotMatch(JSON.stringify(run), /opaque-/);
+  assert.equal(run.focusTarget.primitiveId, 'e2');
+  assert.equal(run.sourceUnchanged, true);
+  assert.equal(run.repairResult, null);
+  assert.equal(run.finalStatus, 'unknown');
+});
+
+test('tool arguments tolerate harmless fields but cannot replace source paths or disable checks', async () => {
+  const tools = createFitToolRegistry(inputs());
+  const result = await tools.execute('analyze_enclosure_fit', { note: 'ok', language: 'zh', verbose: true });
+  assert.equal(result.status, 'pass');
+  for (const extra of [{ rulesPath: 'other' }, { skipDrc: true }, { minCopperClearanceMm: 0 }, { force: true }]) {
+    await assert.rejects(tools.execute('gated_repair_outline', extra), /Unsupported arguments/);
+  }
+});
+
+test('relay 401 and 400 preserve upstream details and redact echoed credentials', async () => {
+  for (const [status, detail] of [[401, 'Invalid key'], [400, 'Unknown model']]) {
+    const client = createLlmClient({ provider: 'relay', apiKey: 'fake-token',
+      fetchImpl: async () => Response.json({ error: { message: detail + ' fake-token' } }, { status }) });
+    for (const fn of [client.testConnection, client.listModels]) {
+      await assert.rejects(fn(), (err) => err.code === 'HTTP_ERROR' && err.status === status &&
+        err.message.includes(detail) && err.message.includes('HTTP ' + status) && !err.message.includes('fake-token'));
+    }
+  }
 });
 
 test('chat rejects HTTP errors, invalid response JSON and illegal function arguments', async () => {
@@ -275,6 +364,74 @@ test('reflection locks reattempts in the same batch and later rounds despite a f
   assert.equal(run.ledger.trace.filter(({ phase }) => phase === 'rollback').length, 1);
   assert.equal(run.ledger.trace.filter(({ phase, status }) => phase === 'observe' && status === 'rejected').length, 2);
   assert.equal((await readdir(entry.workDir)).filter((name) => name.startsWith('.eda-repair-')).length, 1);
+});
+
+test('board-only inspection and focus cannot enable writes or grant acceptance', async () => {
+  const newProjectDir = path.join(repo, 'benchmarks', 'four-layer-dense', 'RevB-inner-conflict');
+  const run = await runFitAgent({ task: '定位 3V3', newProjectDir, llmClient: createMockLlmClient([
+    turn(call('focus_pcb_target', { netName: '3V3' }), call('gated_repair_outline')), { content: '已定位' },
+  ]) });
+  assert.deepEqual(run.boardInspection.layerIds, [1, 2, 15, 16]);
+  assert.deepEqual(run.boardInspection.outlineSizeMm, [10.5, 4]);
+  assert.equal(run.boardInspection.mountingHoles[0].id, 'e2');
+  assert.equal(run.boardInspection.copper.byLayer[16], 1);
+  assert.ok(run.focusTarget.primitiveIds.includes('plane_3v3'));
+  assert.ok(run.focusTarget.points.every(({ xy }) => xy.every(Number.isFinite)));
+  assert.equal(run.repairResult, null);
+  assert.equal(run.sourceUnchanged, true);
+  assert.equal(run.finalStatus, 'unknown');
+});
+
+test('directed edits require exact user parameters and DRC on both sides of each change', async (t) => {
+  const workDir = await temp(t);
+  let checks = 0;
+  const edaClient = {
+    formatValidate: cleanFormat,
+    openProject: () => ({ sessionId: 'test', pcbs: [{ uuid: '771be2b8be04436a' }] }),
+    closeSession() {},
+    invoke() {
+      checks++;
+      return checks === 6 ? { passed: false, details: ['new clearance error'] } : { passed: true, details: [] };
+    },
+  };
+  const run = (task, edit) => runFitAgent({ ...inputs(), workDir, task, edaClient,
+    llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), turn(edit), { content: '已修复' }]) });
+  const trim = call('gated_trim_edge', { edge: 'right', amountMm: 0.25 });
+  const mismatch = await run('左边内缩 0.25 mm', trim);
+  assert.equal(mismatch.repairResult, null);
+  assert.equal(mismatch.finalStatus, 'unknown');
+  assert.equal(checks, 0);
+  const outline = await run('右边内缩 0.25 mm', trim);
+  assert.equal(outline.finalStatus, 'repaired', JSON.stringify(outline.repairResult?.gates));
+  assert.deepEqual(outline.repairResult.patch.trimmed_sides, { maxX: 0.25 });
+  const move = call('gated_move_npth_hole', { holeId: 'e2', targetXyMm: [-0.5, 0] });
+  const moved = await run('将安装孔 e2 移至 (-0.5, 0) mm', move);
+  assert.equal(moved.finalStatus, 'repaired');
+  assert.deepEqual(moved.repairResult.patch.after_xy_mm, [-0.5, 0]);
+  const rollback = await run('右边内缩 0.25 毫米', trim);
+  assert.equal(rollback.finalStatus, 'rolled_back_with_eco');
+  assert.equal(rollback.repairResult.beforeSha256, sha256(await readFile(rollback.repairResult.copyPcbPath)));
+  assert.equal(checks, 6);
+  const blocked = await run('把孔 e2 移到 (5,0)', call('gated_move_npth_hole', { holeId: 'e2', targetXyMm: [5, 0] }));
+  assert.equal(blocked.finalStatus, 'blocked_with_eco');
+  assert.equal(blocked.repairResult.committed, false);
+});
+
+test('an explicit edge request cannot fall back to automatic trimming or cut an inner plane', async (t) => {
+  const dir = path.join(repo, 'benchmarks', 'four-layer-dense');
+  const run = await runFitAgent({
+    ...inputs(), task: '将右边内缩 0.5 mm', workDir: await temp(t), oldPath: path.join(dir, 'RevA'),
+    newProjectDir: path.join(dir, 'RevB-inner-conflict'), rulesPath: path.join(dir, 'fixed.json'),
+    stlPath: path.join(dir, 'housing.stl'),
+    edaClient: { formatValidate: cleanFormat, openProject: () => ({ sessionId: 'test', pcbs: [{ uuid: '4deaebc712aa4492' }] }),
+      closeSession() {}, invoke: () => ({ passed: true, details: [] }) },
+    llmClient: createMockLlmClient([turn(call('analyze_enclosure_fit')), turn(call('gated_repair_outline')),
+      turn(call('gated_trim_edge', { edge: 'right', amountMm: 0.5 })), { content: 'repaired' }]),
+  });
+  assert.equal(run.finalStatus, 'blocked_with_eco');
+  assert.equal(run.repairResult.action.directed, true);
+  assert.ok(run.repairResult.conflicts.some((item) => item.id === 'plane_3v3'));
+  assert.equal(run.repairResult.beforeSha256, sha256(await readFile(run.repairResult.copyPcbPath)));
 });
 
 test('an unmeasured LLM pass claim remains unknown', async () => {

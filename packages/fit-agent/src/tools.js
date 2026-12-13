@@ -5,10 +5,30 @@ import path from 'node:path';
 import { analyze, distance, fromCaseMm, placePair, readBoard, scanPcbObstacles } from '../../core-geometry/src/index.js';
 import { countDrcViolations, createEdaCliClient, executeGatedRepair } from '../../eda-bridge/src/index.js';
 import { buildEco } from './eco.js';
+import { inspectBoard, focusBoard } from './board.js';
+import { createEcosystemRegistry } from './ecosystem/index.js';
 import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle } from './evidence.js';
 import { createConstraintLedger } from './ledger.js';
 
 const toolDefinitions = {
+  inspect_pcb_board: {
+    description: 'Read PCB layers, size, component designators and footprints, nets, NPTH holes and copper counts. No STL required. Coordinates in raw PCB mm.',
+  },
+  focus_pcb_target: {
+    description: 'Locate and highlight a PCB target by exactly one designator, netName or primitiveId. No edits.',
+    properties: { designator: { type: 'string' }, netName: { type: 'string' }, primitiveId: { type: 'string' } },
+  },
+  gated_trim_edge: {
+    description: 'Only for explicit user instructions. Inset one raw PCB edge by the specified mm after analysis. Requires DRC.',
+    properties: { edge: { type: 'string', enum: ['left', 'right', 'top', 'bottom'] },
+      amountMm: { type: 'number', exclusiveMinimum: 0 } },
+    required: ['edge', 'amountMm'],
+  },
+  gated_move_npth_hole: {
+    description: 'Only for explicit user instructions. Move one unconnected NPTH to the user-specified absolute PCB coordinates in mm after analysis. Requires DRC.',
+    properties: { holeId: { type: 'string' }, targetXyMm: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 } },
+    required: ['holeId', 'targetXyMm'],
+  },
   analyze_enclosure_fit: {
     description: 'Analyze the fixed baseline, candidate PCB, STL slices, hole rules and locked pad nets. Start here before choosing a repair.',
   },
@@ -48,12 +68,38 @@ function checkArgs(name, args) {
   if (!Object.hasOwn(toolDefinitions, name)) throw new Error('Unknown fit tool ' + name);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Tool arguments must be an object');
   const { properties = {} } = toolDefinitions[name];
-  if (Object.keys(args).some((key) => !Object.hasOwn(properties, key))) {
+  const extra = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
+  if (extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
     throw new Error('Unsupported arguments for ' + name);
   }
   if (name === 'gated_repair_hole' && (typeof args.holeId !== 'string' || !args.holeId.trim())) {
     throw new Error('Select a holeId from the deterministic analysis');
   }
+  return Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(properties, key)));
+}
+
+const readOnlyTools = new Set(['inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
+const edgeNames = { left: /左|left/i, right: /右|right/i, top: /上边|上侧|顶|上沿|上方|top/i, bottom: /下边|下侧|底|下沿|下方|bottom/i };
+const readOnlyRequest = /只读|只(?:看|查|扫描|检查|分析|定位)|(?:不要|禁止|勿|别|不允许|无需|不)(?:进行)?(?:修改|改板|移动|修补|修复|内缩|写入)|do not (?:edit|modify|change)|read.only/i;
+const hasExplicitTarget = (text) => (/(缩|裁|切|收|trim|inset)/i.test(text) && /\d\s*(mm|毫米)/i.test(text))
+  || (/(移|挪|调|move)/i.test(text) && /\d\s*[,，]\s*(?:[yY]\s*=?)?\s*[-+.\d]/.test(text));
+
+// The model selects a tool, but cannot invent a distance, target coordinate or hole ID.
+function requestedAction(task, type, { edge, amountMm, holeId, targetXyMm }) {
+  const text = String(task).normalize('NFKC').replaceAll('−', '-');
+  const numbers = (value) => [...value.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)/g)].map(([n]) => Number(n));
+  if (type === 'patch-outline') {
+    const amounts = [...text.matchAll(/([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/gi)];
+    if (!Object.hasOwn(edgeNames, edge) || !edgeNames[edge].test(text) || !/缩|裁|切|收|trim|inset/i.test(text)
+        || Object.values(edgeNames).filter((pattern) => pattern.test(text)).length !== 1
+        || amounts.length !== 1 || Number(amounts[0][1]) !== amountMm || !(amountMm > 0) || !Number.isFinite(amountMm)) return null;
+    return { type, directed: true, edgeTrim: { edge, amountMm } };
+  }
+  if (typeof holeId !== 'string' || !holeId.trim() || !text.split(/[^a-z0-9_.-]+/i).includes(holeId)
+      || !/移|挪|调|move/i.test(text) || !Array.isArray(targetXyMm) || targetXyMm.length !== 2) return null;
+  const coords = numbers(text.replace(holeId, ''));
+  if (coords.length !== 2 || !targetXyMm.every((v, i) => Number.isFinite(v) && v === coords[i])) return null;
+  return { type, directed: true, holeId, targetXyMm: [...targetXyMm] };
 }
 
 function holeRepairTargets({ result }, { baseline, candidate }) {
@@ -113,6 +159,41 @@ export function createFitToolRegistry(context) {
   } = context;
   const paths = { oldPath, newProjectDir, newPcbMember, stlPath, rulesPath };
   const getInputs = () => (state.inputSnapshot ??= readInputSnapshot(paths));
+  const ecosystem = createEcosystemRegistry(context.ecosystemModules, Object.keys(toolDefinitions));
+  const boardOnly = !stlPath;
+  const sketch = {
+    type:'function', function:{name:'propose_pcb_sketch',
+      description:'Draft only. Suggest moving a component by designator to one raw PCB mm point, or a route between two same-net pads with optional bend points. Never writes the PCB.',
+      parameters:{ type:'object',additionalProperties:false,required:['kind','points'],
+        properties:{kind:{type:'string',enum:['component','track']},designator:{type:'string'},
+          startPadId:{type:'string'},endPadId:{type:'string'},layer:{type:'integer'},
+          points:{type:'array',maxItems:32,items:{type:'array',minItems:2,maxItems:2,items:{type:'number'}}}}}
+    }
+  };
+  async function propose(args) {
+    const reject=reason=>({status:'rejected',reason});
+    if(state.repairAttempted||state.sketch)return reject('请单独发起一次草图请求');
+    if(!state.board)await inspect();
+    const find=(kind,predicate)=>state.board.items.filter(x=>x.kind===kind&&predicate(x.primitive)).map(x=>x.primitive);
+    const points=args?.points;
+    const outline=find('outlines',()=>true).flatMap(o=>o.points);
+    if(!outline.length||!Array.isArray(points)||points.length>32)return reject('缺少板框或有效坐标');
+    const limits=[0,1].map(i=>outline.reduce(([lo,hi],p)=>[Math.min(lo,p[i]),Math.max(hi,p[i])],[Infinity,-Infinity]));
+    if(!points.every(p=>Array.isArray(p)&&p.length===2&&p.every((v,i)=>Number.isFinite(v)&&v>=limits[i][0]&&v<=limits[i][1])))
+      return reject('坐标超出板框范围');
+    if(args.kind==='component'&&points.length===1&&args.designator) {
+      const parts=find('components',p=>p.designator===args.designator);
+      if(parts.length!==1)return reject('未能唯一识别器件');
+      state.sketch={type:'move',id:parts[0].id,designator:args.designator,target:points[0]};
+    } else if(args.kind==='track'&&state.board.summary.layerIds.includes(args.layer)){
+      const pads=[args.startPadId,args.endPadId].map(id=>find('pads',p=>p.id===id));
+      const [[a],[b]]=pads;
+      if(pads.some(p=>p.length!==1)||a===b||!a.netName||a.netName!==b.netName||
+          !(a.layerId===12||a.layerId===args.layer)||![1,2,12,args.layer].includes(b.layerId))return reject('请选择两个同网焊盘和有效起始铜层');
+      state.sketch={type:'track',layer:args.layer,net:a.netName,padIds:[a.id,b.id],points:[a.xy,...points,b.xy]};
+    } else return reject('草图只支持单个器件位置或同网走线');
+    return {status:'draft',sketch:state.sketch,reason:'仅供预览，未写入或完成电气检查'};
+  }
   let runningAnalysis;
 
   async function analyzeFit() {
@@ -131,17 +212,37 @@ export function createFitToolRegistry(context) {
     return { status: state.latestAnalysis.result.status, ...state.latestAnalysis, holeRepairTargets: state.holeTargets };
   }
 
-  async function scan() {
+  async function readPcb() {
     const inputs = await getInputs();
     const fixed = state.repairResult?.committed ? state.repairResult : null;
     const { member, sha256 } = inputs.candidate ?? {};
-    if (!member && !fixed) throw new Error('Select a professional PCB project member before scanning');
-    const bytes = await readFile(fixed?.copyPcbPath ?? path.join(newProjectDir, member));
+    if (!member && !/\.(epcb2|epru)$/i.test(newProjectDir)) throw new Error('Select a professional PCB project member before scanning');
+    const root = /\.eprj3$/i.test(newProjectDir) ? path.dirname(newProjectDir) : newProjectDir;
+    const bytes = await readFile(fixed?.copyPcbPath ?? (member ? path.join(root, member) : newProjectDir));
     const actualHash = createHash('sha256').update(bytes).digest('hex');
     if (actualHash !== (fixed?.afterSha256 ?? sha256)) throw new Error('The selected PCB changed before the copper scan');
-    const inventory = scanPcbObstacles(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const inventory = scanPcbObstacles(text, {
       outlineJoinToleranceMm: inputs.rules?.outline_join_tolerance_mm,
     });
+    return { text, inventory, member, actualHash };
+  }
+
+  async function inspect() {
+    const { text, inventory } = await readPcb();
+    state.board = inspectBoard(text, inventory);
+    return state.board.summary;
+  }
+
+  async function focus(args) {
+    if (!state.board) await inspect();
+    const result = focusBoard(state.board, args, state.latestAnalysis);
+    state.focusTarget = result.status === 'focused' ? result : null;
+    return result;
+  }
+
+  async function scan() {
+    const { inventory, member, actualHash } = await readPcb();
     state.scan = {
       status: 'scanned', pcbMember: member, sha256: actualHash,
       obstacles: inventory.obstacles.map(({ id, type, layerId, netName, center_mm, plated }) =>
@@ -154,18 +255,29 @@ export function createFitToolRegistry(context) {
     return state.scan;
   }
 
-  async function repair(type, args) {
+  async function repair(type, args, directed = false) {
     const refuse = (reason) => ({ status: 'rejected', reason });
     if (state.repairAttempted) return refuse('Repair is already attempted for this run. Use the evidence and manual ECO.');
+    if (context.readOnly) return refuse('本次请求只读，未生成修改副本');
+    if (state.sketch) return refuse('草图请求不能同时改板');
+    const instruction = String(task).replace(/(?:不要|禁止|勿|别|不)(?:修改|写入|改动)原(?:始)?(?:工程|文件|板)/g, '');
+    if (readOnlyRequest.test(instruction)) return refuse('用户已指定只读，未执行改板');
+    if (!directed && (state.directedRequested || hasExplicitTarget(task))) return refuse('定向修改不能改用自动纠偏');
+    if (directed) state.directedRequested = true;
     const analysis = state.initialAnalysis;
-    if (analysis?.result.status !== 'fail') return refuse('A deterministic analysis failure is required before repair');
+    if (directed ? !['pass', 'fail'].includes(analysis?.result.status) : analysis?.result.status !== 'fail') {
+      return refuse('Run deterministic analysis first. Automatic repair requires a measured failure.');
+    }
     const { cavity_checks: cavity = [], hole_checks: holes = [], pad_net_check: padNet } = analysis.result;
     const netBlocked = padNet && padNet.status !== 'pass';
     if ([...cavity, ...holes].some((check) => check.status === 'unknown') && !netBlocked) {
       return refuse('An enclosure or hole measurement could not be verified');
     }
     let action = { type };
-    if (!netBlocked) {
+    if (directed) {
+      action = requestedAction(task, type, args);
+      if (!action) return refuse('请明确指定单边及内缩毫米数，或孔 ID 与目标 PCB 毫米坐标，工具参数必须与指令一致');
+    } else if (!netBlocked) {
       if (type === 'patch-outline' && !cavity.some((check) => check.candidate?.status === 'fail')) {
         return refuse('Analyze a candidate outline violation before applying an outline repair');
       }
@@ -193,11 +305,14 @@ export function createFitToolRegistry(context) {
       };
     } else {
       const client = context.edaClient ?? createEdaCliClient();
+      context.signal?.throwIfAborted();
+      await context.verifyBinding?.();
+      const requireDrc = directed || runLiveDrc;
       const destination = await prepareWorkDir(workDir ?? tmpdir(), paths);
       transaction = await executeGatedRepair({
-        client: runLiveDrc ? edaWithBaseline(client, (count) => { drcBaselineTotal ??= count; }) : client,
+        client: requireDrc ? edaWithBaseline(client, (count) => { drcBaselineTotal ??= count; }) : client,
         baselinePath: oldPath, candidateProjectDir: newProjectDir, candidatePcbMember: inputs.candidate.member ?? newPcbMember,
-        stlPath, rules: inputs.rules, action, workDir: destination, runLiveDrc, minCopperClearanceMm, minEdgeClearanceMm,
+        stlPath, rules: inputs.rules, action, workDir: destination, runLiveDrc: requireDrc, minCopperClearanceMm, minEdgeClearanceMm,
       });
     }
     state.repairResult = {
@@ -209,13 +324,14 @@ export function createFitToolRegistry(context) {
       state.latestAnalysis = transaction.afterAnalyze;
       state.holeTargets = [];
       state.scan = null;
+      state.board = state.focusTarget = null;
     }
     if (state.ecoBuilt) {
       state.ecoBuilt = false;
       ledger.addEcoItems([], { replace: true });
       ledger.setMarkers([]);
     }
-    const { beforeAnalyze, afterAnalyze, status, ...summary } = state.repairResult;
+    const { beforeAnalyze, afterAnalyze, copyDir, copyPcbPath, status, ...summary } = state.repairResult;
     return {
       ...summary, status: transaction.gates.drc?.skipped && status === 'repaired' ? 'unknown' : status,
       beforeStatus: beforeAnalyze?.result.status ?? null, afterStatus: afterAnalyze?.result.status ?? null,
@@ -242,6 +358,10 @@ export function createFitToolRegistry(context) {
   }
 
   const handlers = {
+    inspect_pcb_board: inspect,
+    focus_pcb_target: focus,
+    gated_trim_edge: (args) => repair('patch-outline', args, true),
+    gated_move_npth_hole: (args) => repair('patch-hole', args, true),
     analyze_enclosure_fit: analyzeFit,
     scan_copper_obstacles: scan,
     gated_repair_outline: (args) => repair('patch-outline', args),
@@ -250,10 +370,16 @@ export function createFitToolRegistry(context) {
     export_evidence_bundle: exportBundle,
   };
   return {
-    listSchemas: () => structuredClone(schemas()),
+    listSchemas: () => structuredClone([...(context.allowSketch?[sketch]:[]), ...(boardOnly
+      ? schemas().filter((schema) => readOnlyTools.has(schema.function.name))
+      : context.readOnly ? schemas().filter(schema => !schema.function.name.startsWith('gated_'))
+      : [...schemas(), ...ecosystem.listSchemas()])]),
     async execute(name, args = {}) {
-      checkArgs(name, args);
-      return structuredClone(await handlers[name](args));
+      if(context.allowSketch&&name==='propose_pcb_sketch')return structuredClone(await propose(args));
+      if (boardOnly && !readOnlyTools.has(name)) return { status: 'rejected', reason: '无 STL 时仅支持只读看板' };
+      if (ecosystem.has(name)) return ecosystem.execute(name, args);
+      const clean = checkArgs(name, args);
+      return structuredClone(await handlers[name](clean));
     },
   };
 }

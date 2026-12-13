@@ -18,6 +18,7 @@ extension/build/
 
 # Temporary & Runtime Artifacts
 tmp/
+output/
 .tmp/
 *.log
 

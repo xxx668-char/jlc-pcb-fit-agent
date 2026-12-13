@@ -1,6 +1,6 @@
 {
   "name": "jlc-pcb-fit-agent",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "AI Agent and deterministic geometry/DRC gate for JLCEDA Pro PCB revision enclosure fit verification and safe closed-loop repair",
@@ -9,7 +9,20 @@
   },
   "scripts": {
     "test": "node --test packages/*/test/*.test.js",
+    "pretest:ui": "npm run ext:build",
+    "test:ui": "node --test benchmarks/ui-e2e.mjs",
     "test:live-eda": "node benchmarks/live-eda-e2e.mjs",
+    "test:live-agent": "node --test benchmarks/live-agent-e2e.mjs",
+    "test:live-studio": "npm run ext:build && node --test benchmarks/live-studio-e2e.mjs",
+    "test:studio": "npm run ext:build && node --test benchmarks/studio-e2e.mjs",
+    "test:live-qwen": "node --test benchmarks/live-qwen-e2e.mjs",
+    "test:release-production": "node --test benchmarks/live-production.mjs",
+    "test:release-routing": "node --test benchmarks/live-routing.mjs",
+    "test:live-electrical": "node --test benchmarks/live-electrical-e2e.mjs",
+    "model:local": "node scripts/local-qwen.mjs",
+    "model:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-local-model.ps1",
+    "studio:start": "node scripts/start-studio.mjs",
+    "demo:studio": "node benchmarks/record-studio.mjs",
     "fit:cli": "node packages/core-geometry/src/cli.js",
     "eda:cli": "node packages/eda-bridge/src/cli.js",
     "agent:cli": "node packages/fit-agent/src/cli.js",
@@ -19,9 +32,13 @@
   },
   "dependencies": {
     "jsts": "2.12.1",
-    "jszip": "3.10.1"
+    "jszip": "3.10.1",
+    "occt-import-js": "^0.0.23",
+    "three": "^0.180.0",
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
-    "esbuild": "^0.24.2"
+    "esbuild": "^0.24.2",
+    "playwright-core": "1.62.1"
   }
 }

@@ -6,7 +6,7 @@ import { round, rounded } from './geometry.js';
 import { boardOutline, collectObstacles, describe, jstsPoint, mil, nonNegative, xyMm } from './pcb-obstacles.js';
 import {
   numericalTolerance, obstacleOutlineClearance, outlineCoordinateChanges, outlineSamplingError,
-  polygonClearance, rectangleShape, selectTrimBounds, selectTrimPolygon, sideNames, trimOutline, verifyTrim,
+  polygonClearance, rectangleShape, selectEdgeTrim, selectTrimBounds, selectTrimPolygon, sideNames, trimOutline, verifyTrim,
 } from './outline-trim.js';
 
 const unknownReason = '存在无法确认几何的铜层或器件图元，请人工复核 ECO';
@@ -31,7 +31,7 @@ function obstacleEvidence({ id, type, layerId, netName, center_mm }, distance) {
   return { id, type, layerId, netName, distance_mm: round(distance), center_mm };
 }
 
-function moveHole(epcb2Text, holeId, targetXyMm, minCopper, minEdge, tolerance) {
+function moveHole(epcb2Text, holeId, targetXyMm, minCopper, minEdge, tolerance, directed) {
   nonNegative(minCopper, '最小铜距');
   nonNegative(minEdge, '最小板边净距');
   nonNegative(tolerance, '板框连接容差');
@@ -42,6 +42,9 @@ function moveHole(epcb2Text, holeId, targetXyMm, minCopper, minEdge, tolerance) 
   const document = readPatchDocument(epcb2Text);
   const hole = document.board.entries.find(({ type, id }) => type === 'PAD' && id === holeId);
   const data = hole?.data;
+  if (directed && (data?.plated !== false || data.locked || data.padOffsetX || data.padOffsetY)) {
+    return refusal('定向移孔仅支持明确标记为非金属化、未锁定且无偏心的安装孔');
+  }
   if (typeof holeId !== 'string' || !holeId || !data || data.plated || (data.netName != null && data.netName !== '')
     || data.hole?.holeType !== 'ROUND' || !Number.isFinite(data.hole.width) || !Number.isFinite(data.hole.height)
     || data.hole.width <= 0 || data.hole.height <= 0 || Math.abs(data.hole.width - data.hole.height) > 1e-5) {
@@ -54,6 +57,9 @@ function moveHole(epcb2Text, holeId, targetXyMm, minCopper, minEdge, tolerance) 
   const encoded = targetXyMm.map((value) => (value / mil).toFixed(6));
   const target = xyMm(...encoded.map(Number));
   if (encoded.some((value) => !/^-?\d+\.\d{6}$/.test(value))) throw new Error('目标坐标超出可写入范围');
+  if (directed && Math.hypot(target[0] - data.centerX * mil, target[1] - data.centerY * mil) < mil / 1e6) {
+    return refusal('安装孔已在目标坐标，无需改动');
+  }
   const point = jstsPoint(target);
   const radius = Math.max(data.hole.width, data.hole.height) * mil / 2;
   const edge = DistanceOp.distance(outline.shape.getBoundary(), point) - radius - outlineSamplingError(outline);
@@ -82,16 +88,16 @@ function moveHole(epcb2Text, holeId, targetXyMm, minCopper, minEdge, tolerance) 
     min_observed_edge_clearance_mm: round(Math.max(0, edge)), patchedText: document.lines.join('') };
 }
 
-export function patchMoveNpthHole({ epcb2Text, holeId, targetXyMm, minCopperClearanceMm = 0.3,
+export function patchMoveNpthHole({ epcb2Text, holeId, targetXyMm, directed = false, minCopperClearanceMm = 0.3,
   minEdgeClearanceMm = 0.3, outlineJoinToleranceMm = 0.02 } = {}) {
   try {
-    return { holeId, ...moveHole(epcb2Text, holeId, targetXyMm, minCopperClearanceMm, minEdgeClearanceMm, outlineJoinToleranceMm) };
+    return { holeId, ...moveHole(epcb2Text, holeId, targetXyMm, minCopperClearanceMm, minEdgeClearanceMm, outlineJoinToleranceMm, directed) };
   } catch (error) {
     return { holeId, ...refusal(errorMessage(error)) };
   }
 }
 
-function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extraMargin) {
+function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extraMargin, edgeTrim) {
   nonNegative(minCopper, '最小铜距');
   nonNegative(extraMargin, '附加内腔余量');
   const document = readPatchDocument(epcb2Text);
@@ -100,12 +106,13 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
   const scan = collectObstacles(document);
   if (scan.unknownCopperPrimitives.length) return refusal(unknownReason, scan.unknownCopperPrimitives);
   const before = original.outline.bounds;
-  let plan;
+  if (edgeTrim && original.records.some(({ data }) => data.locked)) return refusal('板框已锁定');
+  let plan = edgeTrim && selectEdgeTrim(original, baselineBoard, validated, shellBytes, edgeTrim);
   if (original.isPolygon) {
-    plan = selectTrimPolygon(original, baselineBoard, validated, shellBytes, extraMargin);
+    plan ||= selectTrimPolygon(original, baselineBoard, validated, shellBytes, extraMargin);
     if (plan.path) replaceRecordArrayField(document.lines, original.records[0], 'path', JSON.stringify(plan.path));
   } else {
-    plan = selectTrimBounds(original, baselineBoard, validated, shellBytes, extraMargin, scan.obstacles.flatMap(clearanceParts), minCopper);
+    plan ||= selectTrimBounds(original, baselineBoard, validated, shellBytes, extraMargin, scan.obstacles.flatMap(clearanceParts), minCopper);
     for (const record of original.records) {
       updateRecord(document.lines, record, outlineCoordinateChanges(record, before, plan.selected));
     }
@@ -116,6 +123,9 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
   if (cavityConflicts.length) return refusal('候选板框未满足所有内腔切片的余量，请走人工 ECO', cavityConflicts);
 
   const nextBounds = after.outline.bounds;
+  if (edgeTrim && (patchedText === epcb2Text || nextBounds.some((value, i) => Math.abs(value - plan.selected[i]) > 1e-6))) {
+    return refusal('无法仅按指定边和指定距离内缩');
+  }
   const boundary = (original.isPolygon ? after.outline.shape : rectangleShape(nextBounds)).getBoundary();
   const conflicts = [];
   const insufficient = (margin) => original.isPolygon ? margin < minCopper : below(margin, minCopper);
@@ -139,10 +149,10 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
     after_bounds_mm: rounded(nextBounds), trimmed_sides, patchedText };
 }
 
-export function patchTrimAxisAlignedOutline({ epcb2Text, rules, shellBytes, baselineBoard,
+export function patchTrimAxisAlignedOutline({ epcb2Text, rules, shellBytes, baselineBoard, edgeTrim,
   minCopperClearanceMm = 0.3, extraMarginMm = 0.02 } = {}) {
   try {
-    return trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopperClearanceMm, extraMarginMm);
+    return trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopperClearanceMm, extraMarginMm, edgeTrim);
   } catch (error) {
     return refusal(errorMessage(error));
   }

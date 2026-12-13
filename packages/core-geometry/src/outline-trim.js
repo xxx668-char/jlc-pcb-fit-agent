@@ -162,6 +162,30 @@ function closedMilPath(shape) {
   return path;
 }
 
+// Clip against one raw PCB edge. Never let the automatic solver move another side.
+export function selectEdgeTrim(original, baselineBoard, rules, shellBytes, { edge, amountMm }) {
+  const index = ['left', 'bottom', 'right', 'top'].indexOf(edge);
+  if (index < 0 || !Number.isFinite(amountMm) || amountMm < 1e-6) {
+    throw new Error('指定边和内缩毫米数无效');
+  }
+  const { placement, cavity } = rules;
+  if (!cavity) throw new Error('定向内缩需要外壳切片规则');
+  const selected = [...original.outline.bounds];
+  selected[index] += index < 2 ? amountMm : -amountMm;
+  if (!positiveArea(selected)) throw new Error('内缩量超过板框尺寸');
+  const baseline = baselineBoard.outline ? baselineBoard : readBoard(baselineBoard, rules.outline_join_tolerance_mm);
+  const [, placed] = placePair(baseline, original, placement);
+  const slices = cavitySlices(shellBytes, cavity, (xy) => fromCaseMm(xy, placement, placed.origin));
+  const plan = { selected, baseline, slices, limit: cavity.min_clearance_mm };
+  if (original.isPolygon) {
+    const shape = OverlayOp.intersection(original.outline.shape, rectangleShape(selected));
+    if (shape.getGeometryType() !== 'Polygon' || shape.getNumInteriorRing() || !(shape.getArea() > 0)
+        || !new IsValidOp(shape).isValid()) throw new Error('定向内缩后板框分裂或退化');
+    plan.path = closedMilPath(shape);
+  }
+  return plan;
+}
+
 export function selectTrimPolygon(original, baselineBoard, rules, shellBytes, extraMargin) {
   const { placement, cavity } = rules;
   if (!['baseline_center', 'datum_points', 'raw_origin'].includes(placement.pcb_origin)) {

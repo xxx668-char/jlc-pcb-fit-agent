@@ -246,6 +246,31 @@ test('open 轮询工程挂载，取得 UUID 后等待工程树就绪', async (t)
     ['ready', 'mounted-project', 15000], 'pcbs']);
 });
 
+test('visible cold start retries only the read-only readiness check once, on the original session', async (t) => {
+  const directory = await temp(t);
+  for (const recover of [true, false]) {
+    const calls = [];
+    const client = createEdaCliClient({ executable: 'fake', tempDir: directory, execRunner: async (_, argv) => {
+      calls.push(argv[0]);
+      if (argv[0] === 'open') return resultFor({ sessionId: 'test-cold', origin: 'cli' });
+      assert.equal(flag(argv, '--session'), 'test-cold');
+      if (argv[0] === 'session') {
+        assert.equal(argv[1], 'close');
+        assert.equal(argv.at(-1), '--destroy');
+        return resultFor({ status: 'closed' });
+      }
+      assert.match(await readFile(flag(argv, '--code-file'), 'utf8'), /dmt_Project.waitForReady/);
+      if (recover && calls.length === 3) return resultFor({ ready: true, project: { uuid: 'p1' }, pcbs: [] });
+      return { stdout: JSON.stringify({ ok: false, error: { code: 'REQUEST_TIMEOUT', message: 'Test timeout' } }) };
+    } });
+    const opening = client.openProject('test.eprj3', { headless: false });
+    if (recover) assert.equal((await opening).project.uuid, 'p1');
+    else await assert.rejects(opening, { code: 'REQUEST_TIMEOUT' });
+    await client.closeOwnedSessions();
+    assert.deepEqual(calls, ['open', 'invoke', 'invoke', 'session']);
+  }
+});
+
 test('无头挂载超时先销毁旧会话再回退有头，并拒绝关闭用户会话', async (t) => {
   const directory = await temp(t);
   const events = [];
@@ -271,14 +296,40 @@ test('无头挂载超时先销毁旧会话再回退有头，并拒绝关闭用�
       dmt_Pcb: { async getAllPcbsInfo() { return []; } },
     }));
   } });
-  const opened = await client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0 });
+  const opened = await client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0, fallbackToVisible:true });
   assert.equal(opened.headless, false);
   await client.closeSession(opened.sessionId);
   await assert.rejects(client.closeSession('user-1'), /without CLI origin/);
   assert.deepEqual(events, ['open:true', 'invoke:hidden', 'close:hidden', 'open:false', 'invoke:visible', 'close:visible']);
   events.length = 0;
-  await assert.rejects(client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0, fallbackToVisible: false }), /project mount/);
+  await assert.rejects(client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0 }), /project mount/);
   assert.deepEqual(events, ['open:true', 'invoke:hidden', 'close:hidden']);
+});
+
+test('后台挂载延迟只重探测一次，随后限一次后台重建，清理仅限本次会话',async t=>{
+ const directory=await temp(t);
+ for(const readyAt of [2,3,Infinity]){
+  const events=[];let attempts=0,probes=0;
+  const client=createEdaCliClient({executable:'fake',tempDir:directory,execRunner:async(exe,argv)=>{
+   if(argv[0]==='open'){
+    assert.equal(flag(argv,'--headless'),'true');events.push('open');
+    return resultFor({sessionId:'hidden'+(++attempts),origin:'cli'});
+   }
+   assert.equal(flag(argv,'--session'),'hidden'+attempts);
+   if(argv[0]==='session'){
+    assert.equal(argv[1],'close');events.push('close');return resultFor({status:'closed'});
+   }
+   assert.equal(argv[0],'invoke');events.push('probe');
+   assert.match(await readFile(flag(argv,'--code-file'),'utf8'),/dmt_Project.waitForReady/);
+   return resultFor(++probes>=readyAt?{ready:true,project:{uuid:'demo'},pcbs:[]}:{ready:false,phase:'mount'});
+  }});
+  const p=client.openProject('test.eprj3');
+  if(readyAt===Infinity)await assert.rejects(p,/project mount/);
+  else assert.equal((await p).headless,true);
+  await client.closeOwnedSessions();
+  const cycle=['open','probe','probe','close'];
+  assert.deepEqual(events,readyAt===2?cycle:[...cycle,...(readyAt===3?['open','probe','close']:cycle)]);
+ }
 });
 
 test('open 返回用户会话时不执行 invoke 或 destroy', async () => {

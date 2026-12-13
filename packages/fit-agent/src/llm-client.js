@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 export const PROVIDERS = Object.freeze(Object.fromEntries([
   ['openai', 'https://api.openai.com/v1', 'OPENAI_API_KEY', 'gpt-4.1-mini'],
-  ['deepseek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY', 'deepseek-flash'],
+  ['deepseek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY', 'deepseek-chat'],
+  ['relay', 'https://api.openai.com/v1', 'RELAY_API_KEY', 'gpt-4.1-mini'],
   ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'DASHSCOPE_API_KEY', 'qwen-plus'],
   ['glm', 'https://open.bigmodel.cn/api/paas/v4', 'ZHIPU_API_KEY', 'glm-5.4'],
   ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'GEMINI_API_KEY', 'gemini-3.1-flash-lite'],
   ['openrouter', 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY', 'openai/gpt-4.1-mini'],
   ['ollama', 'http://localhost:11434/v1', 'OLLAMA_API_KEY', 'qwen3:8b', false],
+  ['local-qwen', 'http://127.0.0.1:4184/v1', 'PCB_LOCAL_KEY', 'Qwen2.5-0.5B-Instruct-Q4_K_M', false],
   ['custom', 'http://localhost:8000/v1', 'CUSTOM_API_KEY', 'default', false],
 ].map(([name, baseUrl, apiKeyEnv, defaultModel, requiresApiKey = true]) =>
   [name, Object.freeze({ baseUrl, apiKeyEnv, defaultModel, requiresApiKey })])));
@@ -35,7 +37,7 @@ function normalizeCalls(calls, makeId) {
     }
     seen.add(id);
     const input = call.function ? call.function.arguments : call.argumentsJson ?? call.arguments ?? {};
-    const argumentsJson = typeof input === 'string' ? input : JSON.stringify(input);
+    const argumentsJson = typeof input === 'string' ? (input.trim() ? input : '{}') : JSON.stringify(input ?? {});
     let args;
     try {
       args = JSON.parse(argumentsJson);
@@ -68,7 +70,7 @@ function normalizeResponse(raw, meta, makeId) {
   };
 }
 
-function completionsUrl(baseUrl) {
+function endpointUrl(baseUrl, resource) {
   let url;
   try {
     url = new URL(baseUrl);
@@ -78,8 +80,8 @@ function completionsUrl(baseUrl) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
     throw new TypeError('baseUrl must be an HTTP(S) URL without credentials or a fragment');
   }
-  const root = url.pathname.replace(/\/+$/, '');
-  url.pathname = root.endsWith('/chat/completions') ? root : root + '/chat/completions';
+  const root = url.pathname.replace(/\/+$/, '') || '/v1';
+  url.pathname = root.replace(/\/(chat\/completions|models)$/, '') + '/' + resource;
   return url.href;
 }
 
@@ -89,8 +91,10 @@ export function createLlmClient({
   if (!Object.hasOwn(PROVIDERS, provider)) throw new Error('Unsupported LLM provider ' + provider);
   const preset = PROVIDERS[provider];
   const meta = { provider, model: model ?? preset.defaultModel };
-  const endpoint = completionsUrl(baseUrl ?? preset.baseUrl);
-  const key = (apiKey ?? process.env[preset.apiKeyEnv])?.trim();
+  const endpoint = endpointUrl(baseUrl ?? preset.baseUrl, 'chat/completions');
+  // Never forward a server-side credential to a caller-supplied relay.
+  const trusted = new URL(endpoint).origin === new URL(preset.baseUrl).origin;
+  const key = (apiKey ?? (trusted ? process.env[preset.apiKeyEnv] : undefined))?.trim();
   if (preset.requiresApiKey && !key) throw new Error('Configure ' + preset.apiKeyEnv + ' for ' + provider);
   if (typeof meta.model !== 'string' || !meta.model.trim()) throw new TypeError('model must be a nonempty string');
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
@@ -99,44 +103,69 @@ export function createLlmClient({
   }
   const headers = { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) };
 
-  return {
-    ...meta,
-    async chat({ messages, tools }) {
-      const controller = new AbortController();
-      let timer;
-      const deadline = new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new LlmClientError('TIMEOUT', 'LLM request timed out after ' + timeoutMs + ' ms');
-          reject(error);
-          controller.abort(error);
-        }, timeoutMs);
-      });
-      async function request() {
-        let response;
-        try {
-          response = await fetchImpl(endpoint, {
-            method: 'POST', headers, signal: controller.signal,
-            body: JSON.stringify({ model: meta.model, messages, ...(tools?.length ? { tools } : {}) }),
-          });
-        } catch {
-          throw new LlmClientError('NETWORK_ERROR', 'Could not reach the ' + provider + ' chat endpoint');
-        }
-        if (!response?.ok) {
-          throw new LlmClientError('HTTP_ERROR', provider + ' chat request failed with HTTP ' + response?.status, response?.status);
-        }
-        let raw;
-        try {
-          raw = await response.json();
-        } catch {
-          throw new LlmClientError('INVALID_RESPONSE', provider + ' chat response is not valid JSON');
-        }
-        return normalizeResponse(raw, meta, () => 'call_' + randomUUID());
-      }
+  const redact = (text) => key ? text.replaceAll(key, '[redacted]') : text;
+  async function send(url, body, signal) {
+    const controller = new AbortController();
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new LlmClientError('TIMEOUT', 'LLM request timed out after ' + timeoutMs + ' ms');
+        reject(error);
+        controller.abort(error);
+      }, timeoutMs);
+    });
+    async function request() {
+      let response;
       try {
-        return await Promise.race([request(), deadline]);
-      } finally {
-        clearTimeout(timer);
+        response = await fetchImpl(url, {
+          method: body ? 'POST' : 'GET', headers, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, redirect: 'error',
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+      } catch {
+        throw new LlmClientError('NETWORK_ERROR', 'Could not reach the ' + provider + ' endpoint');
       }
+      if (!response?.ok) {
+        let detail = '';
+        try {
+          const message = (await response.json())?.error?.message;
+          if (typeof message === 'string') detail = ' · ' + redact(message).slice(0, 500);
+        } catch { /* Do not echo raw error pages or headers. */ }
+        throw new LlmClientError('HTTP_ERROR', provider + ' HTTP ' + response?.status + detail, response?.status);
+      }
+      let raw;
+      try {
+        raw = await response.json();
+      } catch {
+        throw new LlmClientError('INVALID_RESPONSE', provider + ' response is not valid JSON');
+      }
+      return raw;
+    }
+    try {
+      return await Promise.race([request(), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function chat({ messages, tools, signal }) {
+    const raw = await send(endpoint, { model: meta.model, messages, ...(tools?.length ? { tools } : {}) }, signal);
+    return normalizeResponse(raw, meta, () => 'call_' + randomUUID());
+  }
+  return {
+    ...meta, chat,
+    async testConnection() {
+      const result = await chat({ messages: [{ role: 'user', content: 'Reply only OK.' }] });
+      if (!result.content.trim()) throw new LlmClientError('INVALID_RESPONSE', 'Empty assistant reply');
+      return { ok: true, provider, model: redact(result.model) };
+    },
+    async listModels() {
+      const raw = await send(endpointUrl(baseUrl ?? preset.baseUrl, 'models'));
+      const items = Array.isArray(raw) ? raw : raw?.data ?? raw?.models;
+      if (!Array.isArray(items)) throw new LlmClientError('INVALID_RESPONSE', 'Invalid models list');
+      const ids = items.map((item) => typeof item === 'string' ? item : item?.id ?? item?.name)
+        .filter((id) => typeof id === 'string' && id.trim()).map((id) => redact(id.trim()));
+      if (items.length && !ids.length) throw new LlmClientError('INVALID_RESPONSE', 'Missing model IDs');
+      return [...new Set(ids)];
     },
   };
 }
@@ -154,7 +183,8 @@ export function createMockLlmClient(scriptedTurns, meta = {}) {
       const turn = typeof scripted === 'function' ? await scripted(request) : scripted;
       if (turn instanceof Error) throw turn;
       const raw = turn?.choices ? turn : {
-        choices: [{ message: { content: turn?.content ?? '', tool_calls: turn?.toolCalls ?? turn?.tool_calls ?? [] } }],
+        choices: [{ message: { content: turn?.content ?? '', tool_calls: turn?.toolCalls ?? turn?.tool_calls ?? [],
+          ...(turn?.reasoning_content != null ? { reasoning_content: turn.reasoning_content } : {}) } }],
         usage: turn?.usage,
         model: turn?.model,
       };

@@ -9,6 +9,10 @@ const json = (value) => JSON.stringify(value, null, 2) + '\n';
 const errorText = (error) => error instanceof Error ? error.message : String(error);
 
 export async function readInputSnapshot({ oldPath, newProjectDir, newPcbMember, stlPath, rulesPath }) {
+  if (!stlPath) {
+    const candidate = await loadBoardFromPath(newProjectDir, { pcbMember: newPcbMember });
+    return { candidate, errors: [], hashes: { candidateSha256: candidate.sha256 } };
+  }
   const resources = await Promise.allSettled([
     loadBoardFromPath(oldPath),
     loadBoardFromPath(newProjectDir, { pcbMember: newPcbMember }),

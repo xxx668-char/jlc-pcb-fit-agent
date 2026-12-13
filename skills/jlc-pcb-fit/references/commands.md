@@ -46,6 +46,6 @@ npm run ui:start
 
 默认查看 `benchmarks/results/live-eda-e2e-latest.json`。矩形及圆角多边形 `POLY` 由 `patchTrimOutline` 在隔离副本内缩。四层安全板检查 `gates.format.addedErrors` 和 `addedWarnings` 均为空、`gates.geometry.status` 为 `pass`。内层（`INNER_1..30`）也要校验铺铜和走线。冲突板应在写入前拦截，`plane_3v3` 位于第 16 层，净距 0.0984 mm。核对 `sourceUnchanged` 和 `copySha256`。
 
-仅第二条命令启用桌面原生 DRC，可能打开可见窗口。查看每例的 `error`、`cleanupError` 和汇总。跳过 Gate 3 时，脚本的 `repaired` 只表示副本试修成功。
+仅第二条命令启用桌面原生 DRC，强制后台且禁用可见回退。查看每例的 `error`、`cleanupError` 和汇总。跳过原生 DRC 时，脚本的 `repaired` 只表示副本试修成功。
 
-打开 http://127.0.0.1:4173，在 v0.5 同屏 AI 副驾工作台选择「圆角板·自动内缩」或「4层板·内层铺铜拦」。保持顶层显示开启以查看紫色内层。EDA 内嵌副驾扩展位于 `extension/build/dist/jlc-pcb-fit-agent-ext_v0.5.0.eext`。
+打开 http://127.0.0.1:4173，在 v1.0 同屏 AI 副驾工作台选择「圆角板·自动内缩」或「4层板·内层铺铜拦」。分别切换顶层和内电层以查看独立显示效果。EDA 内嵌副驾扩展位于 `extension/build/dist/jlc-pcb-fit-agent-ext_v1.0.0.eext`。

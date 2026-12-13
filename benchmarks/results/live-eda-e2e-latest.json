@@ -1,11 +1,26 @@
 {
   "schema": "jlc-pcb-fit-live-eda/v1",
-  "timestamp": "2026-12-12T01:40:38.430Z",
-  "runLiveDrc": false,
+  "timestamp": "2026-12-12T16:14:05.509Z",
+  "runLiveDrc": true,
+  "headless": true,
   "cases": [
     {
       "id": "pro-datum-repair",
       "passed": true,
+      "drcSnapshots": [
+        {
+          "pcbUuid": "7c88554b369a427d",
+          "passed": true,
+          "totalViolations": 0,
+          "categories": []
+        },
+        {
+          "pcbUuid": "7c88554b369a427d",
+          "passed": true,
+          "totalViolations": 0,
+          "categories": []
+        }
+      ],
       "sourceBefore": {
         "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
         "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
@@ -24,10 +39,6 @@
       "beforeSha256": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458",
       "afterSha256": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c",
       "gates": {
-        "drc": {
-          "skipped": true,
-          "passed": true
-        },
         "precheck": {
           "passed": true,
           "patchedRecordIds": [
@@ -56,6 +67,14 @@
           "passed": true,
           "status": "pass",
           "padNetChanges": null
+        },
+        "drc": {
+          "passed": true,
+          "beforeTotal": 0,
+          "afterTotal": 0,
+          "addedCount": 0,
+          "removedCount": 0,
+          "addedSignatures": []
         }
       },
       "copySha256": "ec21b2b0901ad4994dffa03e4d28e8f732a8fc1272601faf0464da1ea783278c",
@@ -71,11 +90,35 @@
         "RevB/pcb/PCB1.epcb2": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458"
       },
       "sourceUnchanged": true,
-      "durationMs": 659
+      "durationMs": 18908
     },
     {
       "id": "pro-datum-rounded-repair",
       "passed": true,
+      "drcSnapshots": [
+        {
+          "pcbUuid": "7c88554b369a427d",
+          "passed": false,
+          "totalViolations": 1,
+          "categories": [
+            {
+              "name": "Connection Error",
+              "totalViolations": 1
+            }
+          ]
+        },
+        {
+          "pcbUuid": "7c88554b369a427d",
+          "passed": false,
+          "totalViolations": 1,
+          "categories": [
+            {
+              "name": "Connection Error",
+              "totalViolations": 1
+            }
+          ]
+        }
+      ],
       "sourceBefore": {
         "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
         "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
@@ -94,10 +137,6 @@
       "beforeSha256": "6a12e6f39bcabbb339060345bc5b2de29269a87ec97d13c1430a3c8a3b36625d",
       "afterSha256": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413",
       "gates": {
-        "drc": {
-          "skipped": true,
-          "passed": true
-        },
         "precheck": {
           "passed": true,
           "patchedRecordIds": [
@@ -126,6 +165,14 @@
           "passed": true,
           "status": "pass",
           "padNetChanges": null
+        },
+        "drc": {
+          "passed": true,
+          "beforeTotal": 1,
+          "afterTotal": 1,
+          "addedCount": 0,
+          "removedCount": 0,
+          "addedSignatures": []
         }
       },
       "copySha256": "d392067dfc9d056a84559189640ddcc69ae2034eb1feb1d44f99763d2f0ee413",
@@ -141,11 +188,43 @@
         "RevB/pcb/PCB1.epcb2": "dd58ec8073a02f8a94df416da825d41d272e9f6bc08b0335147ca7eade7cd458"
       },
       "sourceUnchanged": true,
-      "durationMs": 579
+      "durationMs": 19604
     },
     {
       "id": "four-layer-inner-safe",
       "passed": true,
+      "drcSnapshots": [
+        {
+          "pcbUuid": "4deaebc712aa4491",
+          "passed": false,
+          "totalViolations": 24,
+          "categories": [
+            {
+              "name": "Physical Error",
+              "totalViolations": 12
+            },
+            {
+              "name": "Connection Error",
+              "totalViolations": 12
+            }
+          ]
+        },
+        {
+          "pcbUuid": "4deaebc712aa4491",
+          "passed": false,
+          "totalViolations": 24,
+          "categories": [
+            {
+              "name": "Physical Error",
+              "totalViolations": 12
+            },
+            {
+              "name": "Connection Error",
+              "totalViolations": 12
+            }
+          ]
+        }
+      ],
       "sourceBefore": {
         "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
         "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
@@ -164,10 +243,6 @@
       "beforeSha256": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca",
       "afterSha256": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4",
       "gates": {
-        "drc": {
-          "skipped": true,
-          "passed": true
-        },
         "precheck": {
           "passed": true,
           "patchedRecordIds": [
@@ -196,6 +271,14 @@
           "passed": true,
           "status": "pass",
           "padNetChanges": null
+        },
+        "drc": {
+          "passed": true,
+          "beforeTotal": 24,
+          "afterTotal": 24,
+          "addedCount": 0,
+          "removedCount": 0,
+          "addedSignatures": []
         }
       },
       "copySha256": "1df67f1a90a10fd32f36e75157065862e3a78df2a50a14f6300028ad4ee063b4",
@@ -211,11 +294,28 @@
         "RevB-inner-safe/pcb/PCB1.epcb2": "80354e27c170e577d81fbc6460cd8d1ed2aa8182205debfa921b50e1711bd0ca"
       },
       "sourceUnchanged": true,
-      "durationMs": 613
+      "durationMs": 23397
     },
     {
       "id": "four-layer-inner-conflict",
       "passed": true,
+      "drcSnapshots": [
+        {
+          "pcbUuid": "4deaebc712aa4492",
+          "passed": false,
+          "totalViolations": 24,
+          "categories": [
+            {
+              "name": "Physical Error",
+              "totalViolations": 12
+            },
+            {
+              "name": "Connection Error",
+              "totalViolations": 12
+            }
+          ]
+        }
+      ],
       "sourceBefore": {
         "fixed.json": "6389de71c51b99a1783ed4300e0ba07c0c29c2d01b4e184652c2cc33f9c2c659",
         "housing.stl": "37288ced9ccee934c7921a00f0aa90909e296e039a6d66e7ccd4daff5bf8ea7f",
@@ -263,11 +363,25 @@
         "RevB-inner-conflict/pcb/PCB1.epcb2": "e52dfb626fa205127c4ed1f8444ba3d383a2f3134c11ef9764618ee57f7cbf71"
       },
       "sourceUnchanged": true,
-      "durationMs": 314
+      "durationMs": 10119
     },
     {
       "id": "RevC-test-hole-0p8mm",
       "passed": true,
+      "drcSnapshots": [
+        {
+          "pcbUuid": "0baff6716cdc417f",
+          "passed": true,
+          "totalViolations": 0,
+          "categories": []
+        },
+        {
+          "pcbUuid": "0baff6716cdc417f",
+          "passed": true,
+          "totalViolations": 0,
+          "categories": []
+        }
+      ],
       "sourceBefore": {
         "portable-examples/card.json": "30ce272db7a2a79b0437d6c314065968bd8cc11543b8f055218f9ebc6a651335",
         "B-Electronics-spacer.stl": "eba8a92151e00a6b52b15df3823e616bf561fd19a3aad97bec31b55a643c6d04",
@@ -299,10 +413,6 @@
       "beforeSha256": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70",
       "afterSha256": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258",
       "gates": {
-        "drc": {
-          "skipped": true,
-          "passed": true
-        },
         "precheck": {
           "passed": true,
           "patchedRecordIds": [
@@ -337,6 +447,14 @@
           "passed": true,
           "status": "pass",
           "padNetChanges": []
+        },
+        "drc": {
+          "passed": true,
+          "beforeTotal": 0,
+          "afterTotal": 0,
+          "addedCount": 0,
+          "removedCount": 0,
+          "addedSignatures": []
         }
       },
       "copySha256": "1e3f130a3572067522cc944c12188f27812ba1bdf78822a59a9b6d4afd16e258",
@@ -350,11 +468,12 @@
         "RevC-test-hole-0p8mm/pcb/PCB2.epcb2": "e7e2e9432cd40321aa26f3a1c5fe832261d173c49362450ae73dd8b020667f70"
       },
       "sourceUnchanged": true,
-      "durationMs": 708
+      "durationMs": 26341
     },
     {
       "id": "RevC-test-net",
       "passed": true,
+      "drcSnapshots": [],
       "sourceBefore": {
         "portable-examples/card.json": "30ce272db7a2a79b0437d6c314065968bd8cc11543b8f055218f9ebc6a651335",
         "B-Electronics-spacer.stl": "eba8a92151e00a6b52b15df3823e616bf561fd19a3aad97bec31b55a643c6d04",
@@ -395,7 +514,7 @@
         "RevC-test-net/pcb/PCB2.epcb2": "30f4fe14beeb4ae60422fc199b25fb9e36fc09bc3de42162f8ac87c1ddaaa6c1"
       },
       "sourceUnchanged": true,
-      "durationMs": 59
+      "durationMs": 81
     }
   ],
   "cli": {
@@ -404,6 +523,7 @@
     "version": "4.1.126.e878aa07"
   },
   "passedCases": 6,
+  "drcSnapshotCount": 9,
   "skippedCases": 0,
   "ok": true,
   "failedCases": 0
