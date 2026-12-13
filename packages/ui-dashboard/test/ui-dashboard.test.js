@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createDashboardServer } from '../src/server.js';
+import { createProjectCopy } from '../../eda-bridge/src/index.js';
 import { createRepairStore } from '../src/repairs.js';
 import { verifyArchive } from './verify-archive.js';
 import { verdict } from '../public/assistant-ui.js';
@@ -35,6 +36,100 @@ async function listen(t, server) {
 
 const post = (url, body) => fetch(url, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+
+const internalTerms = /Gate\s*[123]|ECO|SHA-256|ReAct|离线策略基线/;
+const readOnlyBoard = {
+  provider: 'mock', readOnly: true, task: '请查找问题',
+  newProjectDir: path.join(repoRoot, 'benchmarks', 'four-layer-dense', 'RevB-inner-conflict'),
+};
+
+test('只读看板仅在请求巡检时增加一次综合检查，并逐项解释制造预警', async t => {
+  const url = await listen(t, createDashboardServer()) + '/api/run-agent';
+  const open = await (await post(url, { ...readOnlyBoard, task: '只读查看 PCB' })).json();
+  assert.deepEqual(open.trace.filter(e => e.phase === 'act').map(e => e.tool), ['inspect_pcb_board']);
+  assert.equal(open.dfm, null);
+  const data = await (await post(url, readOnlyBoard)).json();
+  assert.equal(data.ok, true, data.error);
+  assert.deepEqual(data.trace.filter(e => e.phase === 'act').map(e => e.tool), ['inspect_pcb_board', 'batch_inspect_pcb']);
+  assert.equal(data.dfm.warnCount, 2);
+  assert.equal(data.diagnosis.findings.length, 2);
+  for (const finding of data.diagnosis.findings) {
+    for (const value of [finding.title, finding.primitiveId, finding.netName, finding.valueMm, finding.recommendedMm])
+      assert.ok(data.assistantMessage.includes(String(value)), data.assistantMessage);
+  }
+  for (const cause of data.diagnosis.causes) assert.ok(data.assistantMessage.includes(cause.advice));
+  assert.match(data.assistantMessage, /10\.5.*4.*mm.*4 层.*器件.*网络.*3D/);
+  assert.doesNotMatch(data.assistantMessage, internalTerms);
+  assert.equal(data.repair, null);
+});
+
+const pro = path.join(repoRoot, 'benchmarks', 'pro-datum');
+const readOnlyFit = { ...readOnlyBoard, task: '查找问题', oldPath: path.join(pro, 'RevA'),
+  newProjectDir: path.join(pro, 'RevB'), stlPath: path.join(pro, 'housing.stl'), rulesPath: path.join(pro, 'fixed.json') };
+
+test('只读板壳诊断同时解释截面干涉和制造预警，禁止执行改板', async t => {
+  const url = await listen(t, createDashboardServer()) + '/api/run-agent';
+  const data = await (await post(url, readOnlyFit)).json();
+  assert.equal(data.ok, true, data.error);
+  assert.deepEqual(data.trace.filter(e => e.phase === 'act').map(e => e.tool),
+    ['analyze_enclosure_fit', 'diagnose_pcb_issues', 'build_eco_checklist']);
+  assert.equal(data.repair, null);
+  assert.ok(data.ecoItems.length && data.dfm.warnCount && data.diagnosis.causes.length);
+  assert.match(data.assistantMessage, /板框.*Z\s*=\s*0.*0\.4 mm².*0\.1 mm/);
+  assert.match(data.assistantMessage, /预警.*铜层数/);
+  assert.doesNotMatch(data.assistantMessage, internalTerms);
+});
+
+test('同一副本从检查通过到锁网变化和异网间距不足，回答随实测结果变化', async t => {
+  const url = await listen(t, createDashboardServer()) + '/api/run-agent';
+  const work = await mkdtemp(path.join(repoRoot, 'tmp', 'ui-diagnosis-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const original = await createProjectCopy(readOnlyFit.oldPath, path.join(work, 'original'));
+  const candidate = await createProjectCopy(readOnlyFit.oldPath, path.join(work, 'candidate'));
+  const row = (type, id, data) => JSON.stringify({ type, id, ticket: 90 }) + '||' + JSON.stringify(data) + '|\n';
+  const board = (await readFile(original.pcbPath, 'utf8')).trimEnd() + '\n'
+    + row('LAYER', 'top', { layerId: 1 }) + row('LAYER', 'bottom', { layerId: 2 })
+    + row('ATTR', 'ref', { parentId: 'part', key: 'Designator', value: 'U1' });
+  const pin = padNet => row('PAD_NET', JSON.stringify(['PAD_NET', 'part', '3']), { padNet });
+  const rules = JSON.parse(await readFile(readOnlyFit.rulesPath, 'utf8'));
+  const body = { ...readOnlyFit, oldPath: original.copyDir, newProjectDir: candidate.copyDir,
+    rulesJson: JSON.stringify({ ...rules, lock_professional_pad_nets: true, pad_net_pins: ['U1.3'] }) };
+  await writeFile(original.pcbPath, board + pin('VCC'));
+  await writeFile(candidate.pcbPath, board + pin('VCC'));
+  const clean = await (await post(url, body)).json();
+  assert.match(clean.assistantMessage, /未发现板框干涉、孔位偏移、焊盘连接或制造规则错误/);
+  assert.equal(clean.ecoItems.length, 0);
+
+  const track = (id, y, netName) => row('POLY', id, { layerId: 1, width: 8, netName, path: [-90,y,'L',90,y] });
+  const changed = board + pin('GND') + track('lineA', 40, 'VCC') + track('lineB', 50, 'GND');
+  await writeFile(candidate.pcbPath, changed);
+  const data = await (await post(url, body)).json();
+  assert.match(data.assistantMessage, /锁定焊盘 U1\.3.*VCC → GND.*原理图/);
+  assert.match(data.assistantMessage, /制造错误.*异网线距.*图层 1.*中心.*0\.0508 mm.*0\.1 mm/);
+  assert.doesNotMatch(data.assistantMessage, internalTerms);
+  assert.equal(data.dfm.failCount, 1);
+  assert.equal(data.diagnosis.conflicts.length, 1);
+  assert.equal(data.repair, null);
+  assert.equal(await readFile(candidate.pcbPath, 'utf8'), changed);
+});
+
+test('分行响应按执行顺序报告每个工具的中文摘要和最终诊断', async t => {
+  const url = await listen(t, createDashboardServer()) + '/api/run-agent';
+  const response = await fetch(url, { method: 'POST', headers: {
+    'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+  }, body: JSON.stringify(readOnlyFit) });
+  assert.match(response.headers.get('content-type'), /application\/x-ndjson/);
+  const rows = (await response.text()).trim().split('\n').map(JSON.parse);
+  const { result } = rows.pop();
+  assert.equal(result.ok, true);
+  const done = rows.map(r => r.progress).filter(p => p.status !== 'running');
+  assert.deepEqual(done.map(p => p.tool), ['analyze_enclosure_fit', 'diagnose_pcb_issues', 'build_eco_checklist']);
+  for (const p of done) assert.match(p.summary, /[\u4e00-\u9fff]/);
+  assert.match(done[0].summary, /1 项未通过/);
+  assert.match(done[1].summary, /1 项预警/);
+  assert.match(done[2].summary, /1 条待处理问题/);
+  assert.equal(result.diagnosis.findings.length, 1);
 });
 
 test('dashboard passes through relay errors, model list and final answer without leaking the key', async t => {
@@ -203,6 +298,7 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
       body: JSON.stringify({ scenarioId: 'four-layer-inner-block' }),
     })).json();
     assert.equal(res.finalStatus, 'blocked', res.error);
+    assert.ok(res.diagnosis.conflicts.some(c => c.layerId === 16 && c.distanceMm === 0.0984));
     assert.ok(res.pcbScene.regions.some(r => r.layerId === 16 && r.id === 'plane_3v3'
       && r.isConflict && r.conflictDistanceMm === 0.0984 && r.rings[0].length >= 4));
     assert.ok(res.pcbScene.tracks.some(t => t.layerId === 16));
@@ -283,8 +379,15 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
       assert.match(hash, /^[a-f0-9]{64}$/);
       assert.equal(chat.beforeAnalysis.result.candidate.source_sha256, hash);
       assert.equal(chat.sourceUnchanged, true);
-      if (rev === 'RevB') assert.equal(chat.repair.committed, false);
-      else assert.deepEqual(chat.beforeAnalysis.result.hole_checks, preview.beforeAnalysis.result.hole_checks);
+      assert.doesNotMatch(chat.assistantMessage, internalTerms);
+      if (rev === 'RevB') {
+        assert.equal(chat.repair.committed, false);
+        assert.match(chat.assistantMessage, /SIG_EDGE.*净距.*0\.3 mm/);
+        assert.ok(chat.diagnosis.conflicts.length);
+      } else {
+        assert.deepEqual(chat.beforeAnalysis.result.hole_checks, preview.beforeAnalysis.result.hole_checks);
+        assert.match(chat.assistantMessage, /安装孔.*→/);
+      }
     });
   }
 
@@ -298,6 +401,7 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     ).json();
     assert.equal(res.ok, true);
     assert.equal(res.finalStatus, 'blocked');
+    assert.ok(res.diagnosis.causes.some(c => c.id === 'COPPER'));
     assert.equal(res.repair.committed, false);
     assert.ok(!res.repairId);
     assert.ok(res.ecoItems.some((e) => String(e.netName).includes('SIG_EDGE')));
@@ -322,6 +426,10 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.equal(res.simulated, true);
     assert.ok(typeof res.simulationNote === 'string' && res.simulationNote.includes('模拟'));
     assert.equal(res.finalStatus, 'rolled_back');
+    assert.equal(res.diagnosis.drc.addedSignatures.length, 1);
+    assert.equal(res.diagnosis.drc.beforeTotal, 0);
+    assert.equal(res.diagnosis.drc.afterTotal, 1);
+    assert.ok(res.diagnosis.causes.some(c => c.id === 'DRC'));
     assert.equal(res.repair.rolledBack, true);
     assert.ok(!res.repairId);
     assert.equal(res.repair.restoredSha256, res.repair.beforeSha256);
@@ -376,6 +484,9 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.equal((await fetch(base + '/api/repairs/invalid/download.zip')).status, 404);
     assert.equal(res.finalStatus, 'unknown');
     assert.match(res.summary, /PCB DRC 待验证/);
+    assert.match(res.assistantMessage, /10\.5.*→.*10\.28/);
+    assert.match(res.assistantMessage, /未执行嘉立创 DRC 检查/);
+    assert.doesNotMatch(res.assistantMessage, internalTerms);
     assert.ok(res.afterAnalysis?.result?.cavity_checks?.[0]?.candidate?.clearance_mm >= 0.1);
     assert.ok(res.beforePcbScene && res.afterPcbScene, 'Agent 修补前后均应附带多铜层 pcbScene');
   });

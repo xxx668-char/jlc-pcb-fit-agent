@@ -387,6 +387,7 @@ export function createFitToolRegistry(context) {
       state.holeTargets = [];
       state.scan = null;
       state.board = state.focusTarget = null;
+      state.dfm = state.diagnosis = null;
     }
     if (state.ecoBuilt) {
       state.ecoBuilt = false;
@@ -395,7 +396,9 @@ export function createFitToolRegistry(context) {
     }
     const { beforeAnalyze, afterAnalyze, copyDir, copyPcbPath, status, ...summary } = state.repairResult;
     return {
-      ...summary, status: transaction.gates.drc?.skipped && status === 'repaired' ? 'unknown' : status,
+      ...summary, formatSimulated: context.edaClient?.offlineFallback === true,
+      ...(transaction.gates.geometry?.passed === false && afterAnalyze && { failedFit: afterAnalyze.result }),
+      status: transaction.gates.drc?.skipped && status === 'repaired' ? 'unknown' : status,
       beforeStatus: beforeAnalyze?.result.status ?? null, afterStatus: afterAnalyze?.result.status ?? null,
     };
   }
@@ -423,18 +426,27 @@ export function createFitToolRegistry(context) {
     const { text, inventory, actualHash } = await readPcb();
     const review = batch ? reviewBoard(text, { profile }) : null;
     const dfm = review?.dfm ?? checkJlcDfm(text, { profile });
-    const failed = dfm.checks.filter(c => ['TRACK_GAP','EDGE','PAD_GAP'].includes(c.id) && c.status !== 'pass');
-    const conflicts = [...(state.repairResult?.conflicts ?? []), ...inventory.unknownCopperPrimitives,
-      ...failed.map(c => ({ ...c, distanceMm:c.valueMm, reason:c.title }))];
-    const diagnosis = diagnoseDetailed({ ...state.repairResult, status:state.repairResult?.status ?? 'diagnosed',
-      dfm, conflicts, safetyLimits:{minCopperClearanceMm,minEdgeClearanceMm} });
-    if (!batch) return { status:'diagnosed', dfm, diagnosis };
-    const { warnings, minimumTrackMm, minimumHoleMm, items } = review;
     const board = bindBoard(text, inventory);
+    const centers = new Map(state.board.items.map(({ primitive, center }) => [primitive.id, center]));
+    for (const check of dfm.checks) {
+      if (check.status === 'pass') continue;
+      if (centers.has(check.primitiveId)) check.centerMm = centers.get(check.primitiveId);
+      if (check.other && centers.has(check.other.id)) check.other.centerMm = centers.get(check.other.id);
+    }
+    const failed = dfm.checks.filter(c => ['TRACK_GAP','EDGE','PAD_GAP'].includes(c.id) && c.status !== 'pass');
+    // Keep independent obstacles separate from the DFM rows mirrored into diagnosis.
+    const conflicts = [...(state.repairResult?.conflicts ?? []), ...inventory.unknownCopperPrimitives];
+    const diagnosis = diagnoseDetailed({ ...state.repairResult, status:state.repairResult?.status ?? 'diagnosed',
+      dfm, conflicts:[...conflicts, ...failed.map(c => ({ ...c, distanceMm:c.valueMm, reason:c.title }))],
+      safetyLimits:{minCopperClearanceMm,minEdgeClearanceMm} });
+    state.dfm = dfm;
+    state.diagnosis = diagnosis;
+    if (!batch) return { status:'diagnosed', dfm, diagnosis, conflicts };
+    const { warnings, minimumTrackMm, minimumHoleMm, items } = review;
     const parts = state.board.items.filter(item => item.kind === 'components').map(item => item.primitive);
     const resolved = parts.filter(p => p.sizeMm?.length === 3 && p.sizeMm.every(n => n > 0));
     return {
-      status: 'inspected', sha256: actualHash, board, dfm, diagnosis,
+      status: 'inspected', sha256: actualHash, board, dfm, diagnosis, conflicts,
       manufacturing: { minimumTrackMm, minimumHoleMm, warnings, bomGroups: items.length },
       models3d: {
         total: parts.length, resolvedDimensions: resolved.length, missingDimensions: parts.length - resolved.length,

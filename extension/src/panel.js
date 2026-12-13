@@ -1,5 +1,5 @@
 import {installReadState} from '../../packages/ui-dashboard/public/read-state.js';
-import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
+import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard, errorCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
 const statusText = (status) => ({ pass: '通过', fail: '未通过', unknown: '待复核' })[status] ?? '未检查';
 import { analyze } from '../../packages/core-geometry/src/acceptance.js';
 import { loadFile, loadFolder } from '../../packages/core-geometry/src/inputs.js';
@@ -919,17 +919,30 @@ $('btnRunCopilotAgent').onclick = setupComposer({
   lock: [$('btnRunCopilotScenario'), $('agentServerUrl'), $('bindCanvas'), $('releaseCanvas'), ...canvas.paths.map($)],
   submit: (task, signal) => page.track(async () => {
     const snapshot=canvas.snapshot();
-    const data = await postJson(serviceBase()+'/api/run-agent', {
-      binding:snapshot.binding,
-      allowSketch:true,
-      readOnly:!$('copilotStlPath').value.trim()||!/修复|修补|改板|移动|移至|移到|内缩|裁切|纠偏|repair|inset|trim|move/i.test(task),
-      task, ...models.config(), oldPath: $('copilotOldPath').value.trim(),
-      newProjectDir: $('copilotNewDir').value.trim(), stlPath: $('copilotStlPath').value.trim(),
-      rulesPath: $('copilotRulesPath').value.trim(), runLiveDrc: $('copilotDrc').checked,
-    }, signal, msg=>$('copilotVerdict').textContent=msg);
-    signal.throwIfAborted();
-    snapshot.check();
-    renderCopilotResult(data);
+    const wantsReadOnly = /只读|不要修改|别改|不改|仅检查|只检查|查找问题|只看/i.test(task);
+    const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|repair|inset|trim|move/i.test(task);
+    try {
+      const data = await postJson(serviceBase()+'/api/run-agent', {
+        binding:snapshot.binding,
+        allowSketch:true,
+        readOnly:!$('copilotStlPath').value.trim() || wantsReadOnly || !wantsEdit,
+        task, ...models.config(), oldPath: $('copilotOldPath').value.trim(),
+        newProjectDir: $('copilotNewDir').value.trim(), stlPath: $('copilotStlPath').value.trim(),
+        rulesPath: $('copilotRulesPath').value.trim(), runLiveDrc: $('copilotDrc').checked,
+      }, signal, msg=>$('copilotVerdict').textContent=msg);
+      signal.throwIfAborted();
+      snapshot.check();
+      renderCopilotResult(data);
+    } catch (err) {
+      if (!signal.aborted) {
+        $('copilotOutput').replaceChildren(errorCard(err, { title: 'AI 助手 · 执行报错' }));
+        $('copilotVerdict').textContent = '出错';
+        $('copilotVerdict').className = 'pill fail';
+        err.displayed = true;
+        toast('执行遇到错误，已在下方说明原因');
+      }
+      throw err;
+    }
   }),
 });
 

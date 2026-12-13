@@ -1,4 +1,4 @@
-import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard } from './assistant-ui.js';
+import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard, errorCard } from './assistant-ui.js';
 import {installReadState} from './read-state.js';
 import {versions,changes} from './versions.js';
 import {createStudio} from './studio.js';
@@ -1042,9 +1042,72 @@ function appendUserMessage(text) {
   $('chatStream').scrollTop = $('chatStream').scrollHeight;
 }
 
+function setStageView(nextStage) {
+  state.stage = nextStage;
+  state.selectedPrim = null;
+  $('compareToggle').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.stage === nextStage));
+  studio.reset();
+  renderSliceStrip();
+  renderVerdict();
+  renderSelectedProps();
+  renderCad(false);
+}
+
+let replayRun = 0;
+function stopReplay() {
+  replayRun++;
+}
+
 function appendAgentCard(data, title) {
   const card = resultCard(data, {
     title, post: postJson, toast: showToast, locate: locateInJlcEda,
+    onFocusIssue(item) {
+      let focusXy = Array.isArray(item.locationMm) ? item.locationMm : null;
+      const scene = getActivePcbScene();
+      if (!focusXy && scene && item.eco) {
+        const matchedPad = (scene.pads ?? []).find((p) => p.pinName === item.eco.primitiveId || p.id === item.eco.primitiveId);
+        const matchedCf = (scene.conflicts ?? []).find((c) => c.id === item.eco.primitiveId);
+        focusXy = matchedPad?.xy ?? matchedCf?.xy ?? null;
+      }
+      if (focusXy) focusOnPoint(focusXy);
+      else showToast('该问题暂无精确平面坐标，请查看右侧明细');
+    },
+    onToggleStage(targetData) {
+      if (state.payload !== targetData) return showToast('请先切换回对应工程记录');
+      stopReplay();
+      const next = state.stage === 'after' ? 'before' : 'after';
+      setStageView(next);
+      showToast(next === 'after' ? '已切至修改后画板' : '已切至修改前原板');
+    },
+    onToggleDiff(targetData) {
+      if (state.payload !== targetData) return showToast('请先切换回对应工程记录');
+      stopReplay();
+      state.diff = !state.diff;
+      $('diffToggle').classList.toggle('selected', state.diff);
+      renderCad(false);
+      showToast(state.diff ? '已开启变化高亮（红删 · 绿增 · 黄移）' : '已关闭变化高亮');
+    },
+    onReplayChange(targetData) {
+      if (state.payload !== targetData) return showToast('请先切换回对应工程记录');
+      const token = ++replayRun;
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      (async () => {
+        state.diff = false;
+        $('diffToggle').classList.remove('selected');
+        setStageView('before');
+        showToast('回放 1/3：查看修改前状态');
+        await pause(950);
+        if (token !== replayRun || state.payload !== targetData) return;
+        state.diff = true;
+        $('diffToggle').classList.add('selected');
+        renderCad(false);
+        showToast('回放 2/3：叠加改前→改后变化差异');
+        await pause(1150);
+        if (token !== replayRun || state.payload !== targetData) return;
+        setStageView('after');
+        showToast('回放 3/3：切至修改后成品并保留高亮对照');
+      })();
+    },
     onVariant(choice){
       if(state.payload!==data)return false;
       Object.assign(data,choice);
@@ -1074,6 +1137,7 @@ function appendAgentCard(data, title) {
 
 // Apply payload across entire unified workspace
 function applyPayload(data, title = 'AI 改板助手', restoring=false) {
+  stopReplay();
   if(!restoring)revisionUI.record(data);
   $('diffToggle').disabled=!data.repair?.committed;
   state.payload = data;
@@ -1290,19 +1354,58 @@ const sendMessage = setupComposer({
     studio.showTree(false);
     appendUserMessage(task);
     const pending = document.createElement('div');
-    pending.className = 'pending';
-    pending.textContent = '正在读取工程并分析…';
+    pending.className = 'live-progress';
+    const liveHead = document.createElement('div');
+    liveHead.className = 'live-head';
+    liveHead.textContent = 'AI 正在查看工程并逐步核验…';
+    const liveList = document.createElement('div');
+    pending.append(liveHead, liveList);
     $('chatStream').append(pending);
     $('chatStream').scrollTop = $('chatStream').scrollHeight;
+    const stepRows = new Map();
+    const onStepProgress = (msg, info) => {
+      liveHead.textContent = msg;
+      if (info && liveList) {
+        const key = `${info.step ?? 0}:${info.tool || 'step'}`;
+        let row = stepRows.get(key);
+        if (!row) {
+          row = document.createElement('div');
+          row.className = 'live-step';
+          const dot = document.createElement('span');
+          dot.className = 'step-dot info';
+          const txt = document.createElement('span');
+          txt.className = 'step-text';
+          row.append(dot, txt);
+          liveList.append(row);
+          stepRows.set(key, row);
+        }
+        const dot = row.firstElementChild;
+        dot.className = 'step-dot ' + (info.status === 'running' ? 'info'
+          : ['fail', 'error', 'blocked', 'rolled_back'].includes(info.status) ? 'fail'
+          : info.status === 'warn' ? 'warn' : 'pass');
+        row.lastElementChild.textContent = msg;
+        $('chatStream').scrollTop = $('chatStream').scrollHeight;
+      }
+    };
+    const wantsReadOnly = /只读|不要修改|别改|不改|仅检查|只检查|查找问题|只看/i.test(task);
+    const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|repair|inset|trim|move/i.test(task);
     try {
       const data = await postJson('/api/run-agent', {
         ...ctx, task, ...(state.confirmed||models.config()), selectedIds:studio.ids(), allowSketch:true,...wireRequest,
         expectedSha256:state.confirmed?.expectedSha256??ctx.expectedSha256??state.payload?.beforeAnalysis?.result?.candidate?.source_sha256??state.payload?.ledger?.inputs?.candidateSha256,
-        readOnly: !state.confirmed && !/修复|修补|改板|移动|移至|移到|内缩|裁切|纠偏|repair|inset|trim|move/i.test(task),
+        readOnly: !state.confirmed && (wantsReadOnly || !wantsEdit),
         runLiveDrc: !!state.confirmed || $('agentLiveDrc').checked,
-      }, signal, msg=>{pending.textContent=msg;});
+      }, signal, onStepProgress);
       signal.throwIfAborted();
       applyPayload(data, state.confirmed?'画板修改':data.modelInfo?.provider === 'mock' ? '内置免配演示' : data.modelInfo?.model);
+    } catch (err) {
+      if (!signal.aborted) {
+        $('chatStream').append(errorCard(err, { title: 'AI 助手 · 执行报错' }));
+        $('chatStream').scrollTop = $('chatStream').scrollHeight;
+        err.displayed = true;
+        showToast('执行遇到错误，已在对话区列出明细');
+      }
+      throw err;
     } finally { pending.remove(); }
   }),
 });

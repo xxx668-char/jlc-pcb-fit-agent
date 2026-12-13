@@ -8,12 +8,28 @@ function write(key, value) {
   catch { return false; }
 }
 
-const activities = { batch_inspect_pcb: '综合巡检', inspect_pcb_board: '读取图元', focus_pcb_target: '定位选区', analyze_enclosure_fit: '核对外壳和孔位',
-  scan_copper_obstacles: '检查铜距', gated_trim_edge: '内缩板边并复验', gated_move_npth_hole: '移动安装孔并复验',
-  gated_repair_outline: '复验板框', gated_repair_hole: '复验孔位', build_eco_checklist: '整理待处理问题' };
+const activities = {
+  batch_inspect_pcb: '综合巡检',
+  diagnose_pcb_issues: '诊断问题与根因',
+  calculate_pcb_engineering: '工程参数计算',
+  inspect_pcb_board: '读取图元',
+  focus_pcb_target: '定位选区',
+  analyze_enclosure_fit: '核对外壳和孔位',
+  scan_copper_obstacles: '检查铜距',
+  propose_pcb_sketch: '规划布局/布线草图',
+  gated_trim_edge: '内缩板边并复验',
+  gated_move_npth_hole: '移动安装孔并复验',
+  gated_repair_outline: '复验板框',
+  gated_repair_hole: '复验孔位',
+  build_eco_checklist: '整理待处理问题',
+  export_evidence_bundle: '归档验证证据',
+};
 function requestError(data, status) {
   const error = new Error(data.error || '请求失败（' + status + '）');
   if (data.stale) Object.assign(error, { stale: true, rebindRequired: true });
+  if (data.recovery) error.recovery = data.recovery;
+  if (data.code) error.code = data.code;
+  if (Array.isArray(data.guidance)) error.guidance = data.guidance;
   return error;
 }
 async function postJson(url, body, signal, progress) {
@@ -25,13 +41,19 @@ async function postJson(url, body, signal, progress) {
       const lines = (buf + chunk).split('\n');
       buf = lines.pop();
       for (const line of lines) {
+        if (!line.trim()) continue;
         const event = JSON.parse(line);
         if (event.result) {
           if (!event.result.ok) throw requestError(event.result, res.status);
           finalResult = event.result;
         }
-        if (event.progress) progress?.((activities[event.progress.tool] || '整理证据') +
-          (event.progress.status === 'running' ? '…' : ' · 等待下一步…'));
+        if (event.progress) {
+          const label = activities[event.progress.tool] || '整理证据';
+          const detail = event.progress.status === 'running'
+            ? '…'
+            : ' · ' + (event.progress.summary ? plain(event.progress.summary) : '等待下一步…');
+          progress?.(label + detail, { ...event.progress, label });
+        }
       }
     }
     if (finalResult) return finalResult;
@@ -199,7 +221,7 @@ function setupComposer({ input, send, stop, submit, toast, lock = [] }) {
     try {
       await submit(task, controller.signal);
     } catch (err) {
-      toast(controller.signal.aborted ? '已停止生成' : err.message);
+      if (!err?.displayed) toast(controller.signal.aborted ? '已停止生成' : err.message);
     } finally {
       controller = null;
       lock.forEach((el, index) => { el.disabled = previous[index]; });
@@ -286,6 +308,147 @@ function measurements(data) {
   return lines;
 }
 
+const cleanStepText = (text) => plain(text)
+  .replace(/SHA-256\s*(\([^)]*\))?/gi, '文件校验')
+  .replace(/offline|离线策略基线|ReAct/gi, '本地检查');
+
+function collectIssues(data) {
+  const list = [];
+  const seen = new Set();
+  const add = (entry) => {
+    const key = [entry.title, entry.meta, entry.message].join('|');
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(entry);
+  };
+  for (const item of data.ecoItems ?? []) {
+    const meta = [
+      item.layerId != null && item.layerId !== '-' ? '图层 ' + item.layerId : '',
+      item.netName && item.netName !== '-' ? '网络 ' + item.netName : '',
+      item.primitiveId || '',
+    ].filter(Boolean).join(' · ');
+    add({
+      severity: item.severity === 'critical' ? 'critical' : item.severity === 'high' ? 'high' : 'warn',
+      severityLabel: item.severity === 'critical' ? '严重' : '问题',
+      title: issueName(item),
+      meta,
+      message: cleanStepText(item.message || ''),
+      action: cleanStepText(item.action || ''),
+      eco: item,
+      locationMm: item.locationMm ?? null,
+    });
+  }
+  const causes = data.diagnosis?.causes ?? data.guidance ?? [];
+  for (const check of data.dfm?.checks ?? []) {
+    if (!['fail', 'warn'].includes(check.status)) continue;
+    const isFail = check.status === 'fail';
+    const cause = causes.find((c) => c.id === check.id || (check.id && c.pattern && new RegExp(check.id, 'i').test(c.pattern)));
+    const detail = [];
+    if (check.valueMm != null) {
+      const limit = check.maximumMm != null ? '上限 ' + check.maximumMm + ' mm'
+        : isFail && check.minimumMm != null ? '要求至少 ' + check.minimumMm + ' mm'
+        : check.recommendedMm != null ? '建议至少 ' + check.recommendedMm + ' mm' : '';
+      detail.push('实测 ' + (+Number(check.valueMm).toFixed(4)) + ' mm' + (limit ? '（' + limit + '）' : ''));
+    }
+    if (check.violations > 1) detail.push('共 ' + check.violations + ' 处');
+    const meta = [
+      check.primitiveId || '',
+      check.layerId != null ? '图层 ' + check.layerId : '',
+      check.netName || '',
+    ].filter(Boolean).join(' · ');
+    add({
+      severity: isFail ? 'high' : 'warn',
+      severityLabel: isFail ? '制造错误' : '制造预警',
+      title: cleanStepText(check.title || check.id || '制造检查'),
+      meta,
+      message: cleanStepText(detail.join('，') || (cause?.rootCause || '未满足所选制造工艺规范')),
+      action: cleanStepText(cause?.advice || '请按嘉立创工艺要求核对线宽、孔径、焊盘间距或板边距离。'),
+      locationMm: check.centerMm ?? null,
+    });
+  }
+  return list;
+}
+
+function summarizeProcess(data) {
+  const raw = data.trace ?? [];
+  if (!raw.length) return [];
+  const merged = [];
+  for (const step of raw) {
+    const label = activities[step.tool] || ({
+      plan: '制定计划',
+      gate: '安全校验',
+      rollback: '恢复原样',
+      reflect: '原因分析',
+      final: '完成核验',
+      'triple-gate': '三项校验',
+      'safety-guard': '安全拦截',
+      'atomic-rollback': '恢复原样',
+      verifier: '核验结论',
+      planner: '制定计划',
+      executeGatedRepair: '执行副本改板',
+    })[step.tool || step.phase] || '执行步骤';
+    const summary = cleanStepText(step.summary || '');
+    const status = step.status || 'ok';
+    const tone = ['fail', 'error', 'blocked', 'rolled_back', 'rolled_back_with_eco', 'blocked_with_eco'].includes(status) ? 'fail'
+      : status === 'warn' ? 'warn'
+      : ['pass', 'repaired', 'ok', 'ready'].includes(status) ? 'pass' : 'info';
+    const prev = merged.at(-1);
+    if (step.phase === 'observe' && prev && prev.tool === step.tool && prev.step === step.step) {
+      prev.tone = tone;
+      prev.detail = summary && !/^执行\s/.test(summary) ? summary : prev.detail;
+    } else if (step.phase !== 'act' || !raw.some((other) => other.phase === 'observe' && other.step === step.step && other.tool === step.tool)) {
+      merged.push({
+        step: step.step,
+        tool: step.tool || step.phase,
+        tone,
+        label,
+        detail: summary && !/^执行\s/.test(summary) ? summary : label + '完成',
+      });
+    } else {
+      merged.push({ step: step.step, tool: step.tool, tone, label, detail: summary });
+    }
+  }
+  return merged.slice(0, 6);
+}
+
+function changeDeltas(data) {
+  const deltas = [];
+  const before = data.beforeAnalysis?.result;
+  const after = data.afterAnalysis?.result;
+  const mm = (n) => +Number(n).toFixed(4);
+  if (data.repair?.committed && data.repair.patch) {
+    const patch = data.repair.patch;
+    for (const [edge, amt] of Object.entries(patch.trimmed_sides ?? {})) {
+      deltas.push(({ minX: '左', minY: '下', maxX: '右', maxY: '上' })[edge] + '边内缩 ' + mm(amt) + ' mm');
+    }
+    if (patch.before_xy_mm && patch.after_xy_mm) {
+      deltas.push('安装孔 ' + patch.holeId + '：(' + patch.before_xy_mm.map(mm).join(', ') + ') → (' + patch.after_xy_mm.map(mm).join(', ') + ') mm');
+    }
+  }
+  if (before?.candidate?.outline_size_mm && after?.candidate?.outline_size_mm) {
+    const b = dimensions(before.candidate.outline_size_mm);
+    const a = dimensions(after.candidate.outline_size_mm);
+    if (b !== a) deltas.push('板框尺寸：' + b + ' → ' + a + ' mm');
+  }
+  const bCav = before?.cavity_checks?.map((c) => c.candidate?.clearance_mm).filter(Number.isFinite);
+  const aCav = after?.cavity_checks?.map((c) => c.candidate?.clearance_mm).filter(Number.isFinite);
+  if (bCav?.length && aCav?.length) {
+    const bMin = mm(Math.min(...bCav)), aMin = mm(Math.min(...aCav));
+    if (bMin !== aMin) deltas.push('外壳余量：' + bMin + ' → ' + aMin + ' mm');
+  }
+  const bOff = before?.hole_checks?.flatMap((h) => h.measurements ?? []).map((m) => m.offset_mm).filter(Number.isFinite);
+  const aOff = after?.hole_checks?.flatMap((h) => h.measurements ?? []).map((m) => m.offset_mm).filter(Number.isFinite);
+  if (bOff?.length && aOff?.length) {
+    const bMax = mm(Math.max(...bOff)), aMax = mm(Math.max(...aOff));
+    if (bMax !== aMax) deltas.push('孔位偏差：' + bMax + ' → ' + aMax + ' mm');
+  }
+  const drc = data.repair?.gates?.drc;
+  if (drc && drc.beforeTotal != null && drc.afterTotal != null) {
+    deltas.push('嘉立创 DRC：' + drc.beforeTotal + ' → ' + drc.afterTotal + ' 项');
+  }
+  return deltas;
+}
+
 function append(parent, tag, text, cls = '') {
   const el = document.createElement(tag);
   el.className = cls;
@@ -293,7 +456,33 @@ function append(parent, tag, text, cls = '') {
   parent.append(el);
   return el;
 }
-function resultCard(data, { title, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant }) {
+
+function errorCard(error, { title = '操作未完成' } = {}) {
+  const card = document.createElement('article');
+  card.className = 'assistant-result error-card';
+  const head = append(card, 'header', '');
+  append(head, 'strong', title);
+  append(head, 'span', '出错', 'result-status fail');
+  const msg = String(error?.message || '请求未能完成');
+  append(card, 'div', cleanStepText(msg), 'answer');
+  if (error?.recovery && !msg.includes(error.recovery)) {
+    append(card, 'div', cleanStepText(error.recovery), 'safety-note');
+  }
+  if (Array.isArray(error?.guidance) && error.guidance.length) {
+    const box = append(card, 'div', '', 'issue-summary-list');
+    append(box, 'div', '可能原因与处理建议', 'issue-list-head');
+    for (const g of error.guidance.slice(0, 3)) {
+      const row = append(box, 'div', '', 'issue-row warn');
+      const rHead = append(row, 'div', '', 'issue-head');
+      append(rHead, 'span', cleanStepText(g.title || '错误说明'), 'issue-title');
+      if (g.rootCause) append(row, 'div', '原因：' + cleanStepText(g.rootCause), 'issue-msg');
+      if (g.advice) append(row, 'div', '建议：' + cleanStepText(g.advice), 'issue-fix');
+    }
+  }
+  return card;
+}
+
+function resultCard(data, { title, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange }) {
   const card = document.createElement('article');
   card.className = 'assistant-result';
   const [tone, status, note] = verdict(data);
@@ -301,15 +490,59 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
   append(head, 'strong', title || 'AI 改板助手');
   append(head, 'span', status, 'result-status ' + tone);
   const issue = data.ecoItems?.[0];
-  const answer = data.modelInfo?.provider !== 'mock' && data.assistantMessage?.trim();
+  const extAnswer = data.modelInfo?.provider && data.modelInfo.provider !== 'mock' && data.assistantMessage?.trim();
+  const mockAnswer = !extAnswer && data.assistantMessage?.trim() ? cleanStepText(data.assistantMessage.trim()) : '';
+  const answer = extAnswer || mockAnswer;
   append(card, 'div', answer || (issue ? plain(issue.message) : note), 'answer');
   if ((answer || issue) && tone !== 'pass') append(card, 'div', note, 'safety-note');
-  if (data.modelError) append(card, 'div', data.modelError, 'safety-note');
+  if (data.modelError) append(card, 'div', cleanStepText(data.modelError), 'safety-note');
   for (const p of (data.selection ?? []).slice(0, 4)) {
     append(card, 'div', [p.designator || p.pin || p.id, p.net, p.holeMm ? '孔径 ' + p.holeMm + ' mm' : '',
       'PCB (' + p.xyMm.join(', ') + ') mm'].filter(Boolean).join(' · '), 'measurement');
   }
   for (const line of measurements(data)) append(card, 'div', line, 'measurement');
+
+  const issues = collectIssues(data);
+  if (issues.length) {
+    const box = append(card, 'div', '', 'issue-summary-list');
+    append(box, 'div', `检出 ${issues.length} 处问题与建议`, 'issue-list-head');
+    for (const item of issues.slice(0, 5)) {
+      const row = append(box, 'div', '', 'issue-row ' + item.severity);
+      const rHead = append(row, 'div', '', 'issue-head');
+      const left = append(rHead, 'span', '', 'issue-title-wrap');
+      append(left, 'span', item.severityLabel, 'issue-badge ' + item.severity);
+      append(left, 'span', item.title, 'issue-title');
+      if (item.meta) append(rHead, 'span', item.meta, 'issue-meta');
+      if (item.message) append(row, 'div', '问题：' + item.message, 'issue-msg');
+      if (item.action) append(row, 'div', '建议：' + item.action, 'issue-fix');
+      if (onFocusIssue && (item.locationMm || item.eco)) {
+        row.classList.add('clickable');
+        row.title = '点击在画布定位此问题';
+        row.onclick = () => onFocusIssue(item);
+      }
+    }
+    if (issues.length > 5) {
+      append(box, 'div', `其余 ${issues.length - 5} 项可在右侧「待处理问题」查看。`, 'issue-more');
+    }
+  } else if (data.dfm && !extAnswer && !mockAnswer) {
+    append(card, 'div', '未发现制造、孔位或铜距错误。', 'clean-note');
+  }
+
+  const processSteps = summarizeProcess(data);
+  const deltas = changeDeltas(data);
+  if (processSteps.length > 1 || deltas.length > 0) {
+    const procBox = append(card, 'div', '', 'process-box');
+    append(procBox, 'div', deltas.length ? '操作与更改过程' : '检查与分析过程', 'process-head');
+    if (deltas.length) {
+      for (const d of deltas) append(procBox, 'div', d, 'change-delta');
+    }
+    for (const st of processSteps) {
+      const row = append(procBox, 'div', '', 'process-step');
+      append(row, 'span', '', 'step-dot ' + st.tone);
+      append(row, 'span', `${st.label}：${st.detail}`, 'step-text');
+    }
+  }
+
   const actions = append(card, 'div', '', 'result-actions');
   function button(label, handler) {
     const btn = append(actions, 'button', label, 'btn btn-ghost');
@@ -427,6 +660,12 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
       toast('已在嘉立创打开工程副本');
     });
   }
+  const hasChange = (data.afterPcbScene || data.afterAnalysis) && !data.repair?.rolledBack;
+  if (hasChange && (onToggleStage || onToggleDiff || onReplayChange)) {
+    if (onToggleStage) button('🔀 对比改前/改后', () => onToggleStage(data));
+    if (onToggleDiff) button('✨ 高亮更改差异', () => onToggleDiff(data));
+    if (onReplayChange) button('▶ 回放更改过程', () => onReplayChange(data));
+  }
   const target = targetFor(null, data);
   if (target.primitiveIds?.length || target.netName || target.markers?.length) {
     button('🎯 在嘉立创选中问题位置', () => locate(target));
@@ -447,4 +686,4 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
   return card;
 }
 
-export { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard };
+export { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard, errorCard };

@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from '
 import http from 'node:http';
 import { staleError, sameSelection, recovery } from '../../fit-agent/src/binding.js';
 import { bindCanvas, shellPositions, gestureRequest, explicitEdit, componentRequest } from './studio.js';
-import {lookup,catalog,categories} from '../../fit-agent/src/diagnostics.js';
+import {lookup,catalog,categories,diagnoseDetailed} from '../../fit-agent/src/diagnostics.js';
 import {productionZip} from './production.js';
 import {quoteFromLcsc,reviewBoard} from '../../fit-agent/src/ecosystem/production.js';
 import { lookupModel } from './model-library.js';
@@ -163,10 +163,199 @@ async function scenarioFormatClient(workDir) {
   };
 }
 
+// Translate only the mock's display text. Tool evidence and provider replies stay verbatim.
+function mockAnswer(content) {
+  const text = content.replace(/Gate\s*([123])/gi, (_, n) => ['', '文件格式检查', '几何检查', '嘉立创 DRC 检查'][n])
+    .replace(/ECO/g, '待处理问题').replace(/SHA-256/gi, '文件校验值')
+    .replace(/ReAct/g, '操作过程').replace(/离线策略基线/g, '本地检查');
+  return { content: text, toolCalls: [] };
+}
+
+function issueList(issues) {
+  const lines = issues.slice(0, 5).map((issue, i) => `${i + 1}. ${issue}`);
+  if (issues.length > 5) lines.push(`另有 ${issues.length - 5} 项，详见检查明细。`);
+  return lines.join('\n');
+}
+
+const xyText = point => point ? `(${point.join(', ')}) mm` : '坐标未知';
+function primitiveText(p) {
+  const center = p.centerMm ?? p.center_mm ?? p.xy_mm;
+  return [p.primitiveId ?? p.id, p.layerId != null && `图层 ${p.layerId}`, p.netName && '网络 ' + p.netName,
+    center && '中心 ' + xyText(center)].filter(Boolean).join('，');
+}
+
+function dfmIssue(check, causes) {
+  const { id, title, status, valueMm, minimumMm, recommendedMm, maximumMm } = check;
+  const details = [check.primitiveId && primitiveText(check), check.other && '相邻图元 ' + primitiveText(check.other)];
+  if (valueMm != null) {
+    const limit = maximumMm != null ? `上限 ${maximumMm}`
+      : status === 'warn' ? `建议至少 ${recommendedMm}` : `要求至少 ${minimumMm}`;
+    details.push(`实测 ${valueMm} mm，${limit} mm`);
+    if (check.violations > 1) details.push(`共 ${check.violations} 处低于建议值，列出最小值`);
+  }
+  if (id === 'LAYERS') details.push(check.count == null ? '板文件未声明铜层数' : `${check.count} 层不符合常规层叠要求`);
+  if (id === 'SMT_BOARD') details.push(`${check.xMm} × ${check.yMm} mm，短边上限 ${check.maxShortMm} mm，长边上限 ${check.maxLongMm} mm`);
+  if (check.sides) details.push(`当前档位要求单面贴装，实际使用图层 ${check.sides.join('、')}`);
+  if (check.minimumPackage) details.push('最小封装 ' + check.minimumPackage);
+  if (check.refs) details.push(check.refs.join('、'));
+  for (const item of check.examples ?? []) {
+    details.push(typeof item === 'string' ? item : item.size ? `${item.ref} 封装 ${item.size}`
+      : `${item.ref} 节距 ${item.pitchMm == null ? '未知' : item.pitchMm + ' mm'}，要求至少 ${item.minimumMm} mm`);
+  }
+  const rule = lookup(id).find(r => r.category === 'dfm');
+  const cause = causes.find(c => c.id === rule?.id) ?? rule;
+  const advice = cause ? (id === 'LAYERS' ? '' : cause.rootCause) + cause.advice : '请按所选工艺核对图元和参数。';
+  return [`${status === 'fail' ? '制造错误' : '制造预警'} · ${title}`, ...details].filter(Boolean).join('，') + '。' + advice;
+}
+
+function conflictIssue(c, limits, fit) {
+  if (c.type === 'CAVITY_SLICE') {
+    const limit = fit?.cavityChecks?.find(item => item.z_mm === c.z_mm)?.minimum_clearance_mm;
+    return `板框在 Z=${c.z_mm} mm 截面仍只有 ${c.distance_mm} mm 余量，要求 ${limit ?? '未知'} mm。请核对外壳轮廓并调整板边。`;
+  }
+  const target = primitiveText(c) || '图元未知';
+  if (c.distance_mm == null) return `图元待核对，${target}，${c.reason || '无法确认安全净距'}。请在原图核对几何形状和网络后重新检查。`;
+  const edge = c.layerId === 11;
+  const limit = edge ? limits.minEdgeClearanceMm : limits.minCopperClearanceMm;
+  return `${edge ? '孔到板边' : '铜箔或器件'}间距冲突，${target}，实测净距 ${c.distance_mm} mm，要求至少 ${limit} mm。请调整孔位、走线或板边，保留足够净距。`;
+}
+
+function inspectionIssues(inspection) {
+  if (!inspection) return [];
+  if (!inspection.dfm) return [`制造检查未完成，${inspection.reason || '缺少检查数据'}。请核对 PCB 文件和图页。`];
+  const { diagnosis, conflicts } = inspection;
+  return [...conflicts.map(c => conflictIssue(c, diagnosis.safetyLimits)),
+    ...diagnosis.findings.map(c => dfmIssue(c, diagnosis.causes))];
+}
+
+function boardAnswer(inspection) {
+  const { board, models3d: models } = inspection;
+  const issues = inspectionIssues(inspection);
+  if (!board) return issueList(issues);
+  const size = board.outlineSizeMm ? board.outlineSizeMm.join(' × ') + ' mm' : '尺寸未知';
+  const layers = board.layerCount == null ? '层数未知' : board.layerCount + ' 层';
+  const coverage = models.total
+    ? `${models.total - models.missingModels}/${models.total} 个器件有模型标识，${models.resolvedDimensions} 个有尺寸（含 ${models.nominalEstimates} 个标称估算）`
+    : '没有可统计的器件';
+  return `板框 ${size}，${layers}，${board.components.length} 个器件，${board.nets.length} 个网络。3D 模型覆盖情况：${coverage}。\n` +
+    (issueList(issues) || '未发现板框、间距或制造规则错误。') + '\n本次只读，未检查外壳装配。';
+}
+
+function padIssue(change) {
+  return `锁定焊盘 ${change.pin} 的网络发生变化，${change.before ?? '缺失'} → ${change.after ?? '缺失'}。请对照原理图恢复引脚连接，再检查锁网和通断。`;
+}
+
+function fitIssues(fit) {
+  const issues = [];
+  if (fit.error || fit.reason) issues.push(`无法判定装配，${fit.error ?? fit.reason}。请核对 PCB、外壳文件和装配规则。`);
+  for (const c of fit.cavityChecks ?? []) {
+    if (c.status === 'pass') continue;
+    const where = `板框（图层 11）在 Z=${c.z_mm} mm 截面`;
+    if (c.error) issues.push(`${where}无法检查，${c.error}。请核对切片高度和内腔基准。`);
+    for (const [label, part] of [['新版', c.candidate], ['旧版', c.baseline]]) {
+      if (part?.status !== 'fail') continue;
+      const problem = part.contained === false ? `与外壳干涉，越界 ${part.outside_area_mm2} mm²` : '与外壳的间隙不足';
+      issues.push(`${label}${where}${problem}，实测余量 ${part.clearance_mm} mm，要求至少 ${c.minimum_clearance_mm} mm。请核对装配基准，避开铜箔调整板边后复验。`);
+    }
+  }
+  for (const h of fit.holeChecks ?? []) {
+    if (h.status === 'pass') continue;
+    if (h.error || h.candidate_count !== h.expected_count) {
+      const reason = h.error || `孔径 ${h.pcb_diameter_mm} mm 的孔有 ${h.candidate_count} 个，要求 ${h.expected_count} 个`;
+      issues.push(`安装孔 ${h.name}，${reason}。请按装配图核对孔径、孔数和定位基准。`);
+    }
+    for (const m of h.measurements ?? []) {
+      if (m.status === 'pass') continue;
+      const detail = m.offset_mm == null ? '未找到对应孔'
+        : `${m.nearest_candidate_id} 位于 ${xyText(m.candidate_xy_mm)}，偏移 ${m.offset_mm} mm，容差 ${h.position_limit_mm} mm` +
+          (m.offset_mm <= h.position_limit_mm ? '，无法唯一配对' : '');
+      issues.push(`安装孔 ${h.name} 未对齐，${detail}。请按装配目标 ${xyText(m.target_xy_mm)} 核对孔位，移孔前检查板边和铜箔净距。`);
+    }
+  }
+  const lock = fit.padNetCheck;
+  for (const change of lock?.changes ?? []) issues.push(padIssue(change));
+  if (lock?.error || lock?.missing_baseline_pins?.length) {
+    issues.push(`焊盘网络无法核验，${lock.error || '旧板缺少引脚 ' + lock.missing_baseline_pins.join('、')}。请核对旧板和锁定引脚清单。`);
+  }
+  if (!issues.length && fit.status !== 'pass') issues.push('装配检查未完成，请核对板图、外壳和验收规则。');
+  return issues;
+}
+
+function drcDetail(signature) {
+  try {
+    const [groups, item] = JSON.parse(signature);
+    if (typeof item === 'string') return item;
+    return [groups.join(' / '), item.errorType, item.message ?? item.description,
+      ...(item.objs ?? []).map(obj => typeof obj === 'string' ? obj : primitiveText(obj))].filter(Boolean).join('，') || '请查看违规图元';
+  } catch {
+    return signature;
+  }
+}
+
+function bridgeReason(reason) {
+  if (!reason) return '';
+  if (/PCB not found|PCB document is not ready/.test(reason)) return '未找到指定 PCB 图页或图页尚未就绪，请确认已保存并重新绑定';
+  if (/timeout|timed out/i.test(reason)) return '等待嘉立创响应超时，请检查后台会话和工程加载状态';
+  if (/format validation/i.test(reason)) return '文件格式检查未返回有效的完整结果，请核对文件版本和检查记录';
+  if (/DRC did not return/i.test(reason)) return '未取得有效的嘉立创 DRC 结果，请核对检查记录';
+  if (/The copied PCB changed/i.test(reason)) return '检查期间副本内容发生了变化，请重新核对版本';
+  if (/Run deterministic analysis first/i.test(reason)) return '装配检查尚未取得有效结果，请核对规则和输入文件';
+  if (/enclosure or hole measurement/i.test(reason)) return '无法核实外壳或安装孔测量结果，请先检查定位基准';
+  if (/Select an unambiguous holeId/i.test(reason)) return '安装孔无法唯一匹配，请先核对孔号和位置';
+  if (/requested repair made no changes/i.test(reason)) return '本次修改没有改变图元，请核对目标尺寸';
+  return reason;
+}
+
+function repairAnswer(repair, fit) {
+  const { status, gates, diagnosis, patch, reason } = repair;
+  const original = fitIssues(fit);
+  if (status === 'blocked') {
+    const conflicts = (repair.conflicts ?? []).map(c => conflictIssue(c, diagnosis.safetyLimits, fit));
+    const advice = conflicts.length ? '' : (diagnosis.causes[0]?.advice ?? '请核对图元属性和修改范围。');
+    return `预检拦截，未修改副本。${reason || '未满足安全条件'}。${advice}\n` + issueList([...conflicts, ...original]);
+  }
+  if (status === 'rolled_back') {
+    const labels = { format: '文件格式检查', geometry: '几何检查', drc: '嘉立创 DRC 检查', precheck: '安全预检' };
+    const issues = [];
+    for (const [key, gate] of Object.entries(gates)) {
+      if (gate.passed !== false) continue;
+      const details = [bridgeReason(gate.reason)];
+      if (gate.addedCount != null) details.push(`原有 ${gate.beforeTotal} 项，修改后 ${gate.afterTotal} 项，新增 ${gate.addedCount} 项违规`);
+      for (const p of [...(gate.addedErrors ?? []), ...(gate.addedWarnings ?? []), ...(gate.patchedProblems ?? [])]) {
+        details.push([p.id ?? p.recordId ?? p.record?.id, p.field, p.message].filter(Boolean).join(' '));
+      }
+      const advice = diagnosis.causes.map(c => c.advice).join('') || '请核对修改图元和检查记录后再调整。';
+      issues.push([(labels[key] ?? '工程检查') + '未通过', ...new Set(details)].filter(Boolean).join('，') + '。' + advice);
+      if (repair.failedFit) issues.push(...fitIssues(repair.failedFit).map(issue => '修改后' + issue));
+      else for (const change of gate.padNetChanges ?? []) issues.push(padIssue(change));
+    }
+    for (const sig of diagnosis.drc.addedSignatures) issues.push('新增违规：' + drcDetail(sig) + '。请定位相关图元并修正后复验。');
+    return '检查未通过，副本已恢复原样。\n' + issueList([...issues, ...original]);
+  }
+  if (!repair.committed) {
+    const detail = bridgeReason(reason) || '请核对工程、图元和装配检查结果';
+    return `未执行修改，${detail}。\n` + issueList(original);
+  }
+  const size = ([x, y, X, Y]) => [X - x, Y - y].map(n => Number(n.toFixed(6))).join(' × ') + ' mm';
+  const change = patch.before_xy_mm
+    ? `安装孔 ${repair.action.holeId} 的 PCB 坐标 ${xyText(patch.before_xy_mm)} → ${xyText(patch.after_xy_mm)}`
+    : `板框尺寸 ${size(patch.before_bounds_mm)} → ${size(patch.after_bounds_mm)}`;
+  const notes = [`已修改副本，${change}。`];
+  if (status === 'repaired' && !repair.formatSimulated) notes.push('文件格式检查、几何检查和嘉立创 DRC 检查均通过，未新增违规。');
+  if (gates.format?.skipped || repair.formatSimulated) notes.push('未执行原生文件格式检查。');
+  if (gates.drc?.skipped) notes.push('未执行嘉立创 DRC 检查，仍需复验。');
+  const format = gates.format?.afterSummary;
+  if (format?.error || format?.warning) notes.push(`文件仍有 ${format.error} 项原有格式错误和 ${format.warning} 项预警，请核对原始记录。`);
+  if (gates.drc?.afterTotal) notes.push(`仍有 ${gates.drc.afterTotal} 项原有 DRC 问题，请逐项处理。`);
+  if (original.length) notes.push('\n修改前发现的问题如下。\n' + issueList(original));
+  return notes.join('');
+}
+
 function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1', edit, readOnly = false) {
   let turn = 0;
   let analyzed = null;
-  let scanned = false;
+  let inspected = null;
+  let scanned = null;
   let repaired = null;
   let ecoBuilt = false;
 
@@ -187,9 +376,9 @@ function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v
     model: modelName,
     async chat({ messages = [], tools }) {
       turn++;
+      const text = messages.find(m => m.role === 'user')?.content ?? '';
       if (tools.some(t=>t.function.name==='propose_pcb_sketch')) {
         if(turn>1) return {content:'请核对建议。',toolCalls:[]};
-        const text=messages.find(m=>m.role==='user')?.content??'';
         const selected=JSON.parse(messages[0].content.split('\n').find(s=>s.startsWith('[{"kind"'))??'[]');
         const part=componentRequest(text,selected);
         if(part)return makeToolCall('propose_pcb_sketch',part);
@@ -200,75 +389,56 @@ function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v
         }
         return {content:'请选择两个同网焊盘，或输入器件位号和目标坐标。',toolCalls:[]};
       }
-      if (!tools.some((tool) => tool.function.name === 'analyze_enclosure_fit')) {
-        return { content: '当前为只读看板，未执行外壳验收或改板。', toolCalls: [] };
-      }
-      for (const msg of messages) {
-        if (msg.role !== 'tool' || typeof msg.content !== 'string') continue;
-        try {
-          const parsed = JSON.parse(msg.content);
-          if (parsed.cavityChecks !== undefined || parsed.holeRepairTargets !== undefined) analyzed = parsed;
-          if (parsed.status === 'scanned') scanned = true;
-          if (parsed.gates) repaired = parsed;
-          if (parsed.ecoCount !== undefined) ecoBuilt = true;
-        } catch {
-          // ignore non-JSON tool message
-        }
+      // Match each observation to its call, including errors with no gates or measurements.
+      // A recovery instruction can follow the observation when an edit was stopped.
+      const index = messages.findLastIndex(m => m.role === 'tool');
+      if (index > 0) {
+        const msg = messages[index];
+        const name = messages[index - 1].tool_calls?.find(c => c.id === msg.tool_call_id)?.function.name;
+        const result = JSON.parse(msg.content);
+        if (name === 'analyze_enclosure_fit') analyzed = result;
+        if (name === 'diagnose_pcb_issues' || name === 'batch_inspect_pcb') inspected = result;
+        if (name === 'scan_copper_obstacles') scanned = result;
+        if (name?.startsWith('gated_')) repaired = result;
+        if (name === 'build_eco_checklist') ecoBuilt = true;
       }
 
+      const check = /查找|问题|错|诊断|检查|dfm|巡检|排查|检测/i.test(text);
+      if (!tools.some(t => t.function.name === 'analyze_enclosure_fit')) {
+        const bare = /^只读(?:打开|查看\s*(?:当前\s*)?(?:PCB|选区|器件))[。！!]?$/i.test(text.trim());
+        if (bare || !(check || /介绍|分析|报告|解释/i.test(text))) {
+          return mockAnswer('当前为只读看板，未执行外壳验收或改板。');
+        }
+        return inspected ? mockAnswer(boardAnswer(inspected)) : makeToolCall('batch_inspect_pcb');
+      }
       if (!analyzed) return makeToolCall('analyze_enclosure_fit');
-      if (readOnly) return { content: '已完成只读分析，请查看画布标记和检查结果。', toolCalls: [] };
-      if (edit) {
-        if (turn === 2) return makeToolCall(edit.name, edit.args);
-        return { content: repaired?.status === 'repaired' ? '已按指定尺寸修改副本并复验。' :
-          '未交付修改副本，请查看检查结果和待处理问题。', toolCalls: [] };
+      if (readOnly) {
+        if (check && !inspected) return makeToolCall('diagnose_pcb_issues');
+        if (check && analyzed.status !== 'pass' && !ecoBuilt) return makeToolCall('build_eco_checklist');
+        const issues = [...fitIssues(analyzed), ...inspectionIssues(inspected)];
+        if (issues.length) return mockAnswer('只读检查发现以下问题。\n' + issueList(issues));
+        return mockAnswer(inspected
+          ? '核验完成：未发现板框干涉、孔位偏移、焊盘连接或制造规则错误。仅涵盖已启用的检查项。'
+          : '已按当前装配规则核验，未发现错误。未修改工程。');
       }
-      if (analyzed.status === 'pass') {
-        return {
-          content: '确定性几何、孔位与锁网验收已全部通过，无需修改原工程。',
-          toolCalls: [],
-          usage: null,
-          raw: null,
-          provider: 'mock',
-          model: modelName,
-        };
+      if (repaired) {
+        if (['blocked', 'rolled_back'].includes(repaired.status) && !ecoBuilt) return makeToolCall('build_eco_checklist');
+        return mockAnswer(repairAnswer(repaired, analyzed));
       }
-      if (analyzed.status === 'unknown') {
-        if (!ecoBuilt) return makeToolCall('build_eco_checklist');
-        return {
-          content: '验收返回无法判定，已汇总人工 ECO 与检查建议。',
-          toolCalls: [],
-          usage: null,
-          raw: null,
-          provider: 'mock',
-          model: modelName,
-        };
-      }
-      if (!scanned) return makeToolCall('scan_copper_obstacles');
-      if (!repaired) {
-        const hasCavityFail = (analyzed.cavityChecks ?? []).some((c) => c.status === 'fail');
-        const hasPadNetFail = analyzed.padNetCheck?.status === 'fail';
-        if (hasPadNetFail) {
-          if (!ecoBuilt) return makeToolCall('build_eco_checklist');
-        } else if (!hasCavityFail && analyzed.holeRepairTargets?.length === 1) {
-          return makeToolCall('gated_repair_hole', { holeId: analyzed.holeRepairTargets[0].holeId });
-        } else if (hasCavityFail) {
-          return makeToolCall('gated_repair_outline');
-        } else if (!ecoBuilt) {
-          return makeToolCall('build_eco_checklist');
+      if (edit) return makeToolCall(edit.name, edit.args);
+      if (analyzed.status === 'pass') return mockAnswer('已按当前装配规则核验，未发现错误，无需修改工程。');
+      if (analyzed.status === 'fail') {
+        if (!scanned) return makeToolCall('scan_copper_obstacles');
+        if (scanned.status !== 'scanned') return mockAnswer('铜箔扫描未完成，请核对工程和图页。未修改工程。\n' + issueList(fitIssues(analyzed)));
+        if (!analyzed.padNetCheck || analyzed.padNetCheck.status === 'pass') {
+          if (analyzed.cavityChecks?.some(c => c.candidate?.status === 'fail')) return makeToolCall('gated_repair_outline');
+          if (analyzed.holeRepairTargetCount === 1) {
+            return makeToolCall('gated_repair_hole', { holeId: analyzed.holeRepairTargets[0].holeId });
+          }
         }
       }
-      if (repaired && (repaired.status === 'blocked' || repaired.status === 'rolled_back') && !ecoBuilt) {
-        return makeToolCall('build_eco_checklist');
-      }
-      return {
-        content: '已依据确定性工具与门禁实测结果完成本轮板壳改版闭环。',
-        toolCalls: [],
-        usage: null,
-        raw: null,
-        provider: 'mock',
-        model: modelName,
-      };
+      if (!ecoBuilt) return makeToolCall('build_eco_checklist');
+      return mockAnswer('未修改工程，请核对以下待处理问题。\n' + issueList(fitIssues(analyzed)));
     },
   };
 }
@@ -581,6 +751,7 @@ async function copperExample(fixture, runWorkDir, innerBlock = false) {
 
 async function runScenario(scenarioId, repairs) {
   const t0 = Date.now();
+  const safetyLimits = { minCopperClearanceMm: 0.3, minEdgeClearanceMm: 0.3 };
   const proDir = path.join(benchmarksDir, 'pro-datum');
   const exiDir = path.join(benchmarksDir, 'exi-ccw');
   const trace = [];
@@ -724,6 +895,7 @@ async function runScenario(scenarioId, repairs) {
         action: { type: 'patch-outline' },
         client: edaClient,
         workDir: path.join(runWorkDir, 'copper-block'),
+        ...safetyLimits,
         runLiveDrc: false,
       });
       if (repair.status !== 'blocked' || !repair.conflicts?.length) {
@@ -752,6 +924,7 @@ async function runScenario(scenarioId, repairs) {
         afterPcbScene: null,
         pcbScene: beforePcbScene,
         repair,
+        diagnosis: diagnoseDetailed({ ...repair, safetyLimits }),
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, repair.conflicts ?? []),
         markers,
@@ -767,30 +940,23 @@ async function runScenario(scenarioId, repairs) {
         async formatValidate(fp, opts) {
           return edaClient.formatValidate(fp, opts);
         },
-        async openProject() {
+        async openProject(manifest) {
+          const pcb = await loadBoardFromPath(manifest);
           return {
             sessionId: 'sim-drc-session',
             headless: true,
             project: { uuid: 'sim-proj', name: 'RevB' },
-            pcbs: [{ uuid: 'pcb-1', name: 'PCB1' }],
+            pcbs: [{ uuid: pcb.id, name: pcb.label }],
           };
         },
         async invoke() {
           drcCall++;
           if (drcCall === 1) {
-            return {
-              ok: true,
-              value: { tabId: 'tab-1', docReady: true, passed: true, details: [] },
-            };
+            return { passed: true, details: [] };
           }
           return {
-            ok: true,
-            value: {
-              tabId: 'tab-1',
-              docReady: true,
-              passed: false,
-              details: [{ name: 'Clearance', items: ['[Simulated] Pad/Outline clearance < 0.20mm at (5.28, 0.00)'] }],
-            },
+            passed: false,
+            details: [{ name: 'Clearance', items: ['模拟焊盘到板边净距不足 0.20 mm，位置 (5.28, 0.00) mm'] }],
           };
         },
         async closeSession() {
@@ -808,9 +974,13 @@ async function runScenario(scenarioId, repairs) {
         action: { type: 'patch-outline' },
         client: mockRollbackClient,
         workDir: path.join(runWorkDir, 'drc-rollback'),
+        ...safetyLimits,
         runLiveDrc: true,
       });
-      step('rollback', 'atomic-rollback', `Gate 3 检出新增 DRC 违例！已执行原子回滚，恢复后 SHA-256 (${repair.restoredSha256?.slice(0, 12)}...) 与改前完全一致。`, 'warn');
+      if (!repair.rolledBack || repair.gates.drc?.addedCount !== 1 || repair.restoredSha256 !== repair.beforeSha256) {
+        throw new Error(repair.gates.drc?.error ?? '未能核实模拟违规和副本恢复结果');
+      }
+      step('rollback', 'atomic-rollback', '模拟嘉立创 DRC 检查新增 1 项违规，已核实副本恢复原样。', 'warn');
       step('reflect', 'safety-guard', '记录门禁失败根因，停止重试并输出人工复核建议。', 'warn');
       const { markers, metadata: markerMeta } = buildViolationMarkers({ acceptanceResult: repair.beforeAnalyze, conflicts: [] });
       const beforePcbScene = await loadPcbSceneFromSource(path.join(proDir, 'RevB'), repair.beforeAnalyze);
@@ -828,6 +998,7 @@ async function runScenario(scenarioId, repairs) {
         afterPcbScene: null,
         pcbScene: beforePcbScene,
         repair,
+        diagnosis: diagnoseDetailed({ ...repair, safetyLimits }),
         trace,
         ecoItems: buildEcoFromResult(repair.beforeAnalyze.result, []),
         markers,
@@ -1261,6 +1432,7 @@ export function createDashboardServer({
             assistantMessage: special?(plans?.reason||'已用所选焊盘计算候选方案，请确认网络和尺寸。'):run.assistantMessage,
             modelError: run.modelError, modelErrorCode: run.modelErrorCode,
             boardInspection: run.boardInspection,
+            dfm: run.dfm ?? null, diagnosis: run.diagnosis ?? null,
             focusTarget: run.focusTarget,
             sourceUnchanged: run.sourceUnchanged,
             repairId: run.sourceUnchanged ? await repairs.save(run.repairResult) : null,
