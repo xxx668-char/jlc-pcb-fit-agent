@@ -11,7 +11,6 @@ import { createRoundedRevB } from './pro-datum/rounded.mjs';
 
 const { values } = parseArgs({ options: {
   'live-drc': { type: 'boolean', default: false },
-  visible: {type:'boolean',default:false},
   out: { type: 'string', default: path.join(import.meta.dirname, 'results/live-eda-e2e-latest.json') },
 } });
 const runLiveDrc = values['live-drc'];
@@ -19,7 +18,7 @@ const out = path.resolve(values.out);
 const pro = path.join(import.meta.dirname, 'pro-datum');
 const dense = path.join(import.meta.dirname, 'four-layer-dense');
 const card = path.resolve(process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo');
-const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, headless:!values.visible, cases: [] };
+const report = { schema: 'jlc-pcb-fit-live-eda/v1', timestamp: new Date().toISOString(), runLiveDrc, headless:true, cases: [] };
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
 
 async function protectSources(target) {
@@ -131,7 +130,7 @@ async function exerciseCopy(row, { id, root, oldRev, newRev, member, config, stl
   row.action = action;
   const repair = await executeGatedRepair({
     baselinePath, candidateProjectDir, candidatePcbMember: member, stlPath, rules, action, client, workDir,
-    runLiveDrc, headless: !values.visible, fallbackToVisible: false,
+    runLiveDrc, headless: true, fallbackToVisible: false,
   });
   if (root === dense && newRev === 'RevB-inner-conflict') {
     const { status, committed, rolledBack, beforeSha256, afterSha256, conflicts, gates, reason } = repair;

@@ -1,4 +1,12 @@
-# V1.0 工作流
+# V1.1 工作流
+
+## 启动与排查
+
+运行 `npm run studio:start`。端口冲突可用 `-- --port 4175`。状态接口 `/api/status` 返回进程启动时读取的根包版本、`extension` 和 `localModel`。检查旧版本提示时先核对端口与运行实例。缺少 GGUF 或本机 4184 未返回预期模型时保留 Web 服务。模型单独用 `npm run model:local` 启动。
+
+`node scripts/diagnose.mjs` 核对预期文件、包内身份和 SHA-256。重建用 `npm run ext:build`。本地构建清单用于发现版本与文件错配，不能证明发行者身份。客户端实际安装版本须在扩展管理器手动核对。
+
+后台会话在同一 Node 进程内排队，完整改板事务也按顺序执行。普通挂载等待 25 秒，包含内层或至少 1 MiB 的 PCB 改板等待 30 秒。仅可重试一次同会话只读探测，仍超时需先关闭已核实的本次后台会话，最多重建一次。没有可见回退，不重放改板。常规退出信号触发清理，强制终止进程或断电无法保证执行退出钩子。
 
 ## 从现象找到代码
 
@@ -22,4 +30,6 @@
 
 ## 开发验收
 
-按功能先跑 npm test，再跑 npm run test:ui、npm run test:studio、npm run ext:build。真机验收执行 npm run test:live-eda -- --live-drc 和相关 test:live-*、test:release-*。不要并发操作嘉立创。Windows 本地具备嘉立创 CLI、Chrome、npm 依赖与 tmp/local-model 模型时，node scripts/check-release.mjs 会创建独立阶段快照并执行完整序列。查看 tmp/stage-*/report.json 和各套件日志。结果需注明历史 DRC、跳过项与是否实际安装新版插件。
+单独运行 `node --test benchmarks/live-exit.mjs` 检查真实后台会话退出清理。三次各用一个独立副本，分别触发子进程退出、在子进程内模拟 Node 的 SIGINT 和 SIGTERM 事件。只比较退出前后的活动会话，保留关闭历史。不要与其他原生套件同时执行。
+
+依次运行 npm run ext:build、npm test、npm run test:ui、npm run test:studio。真机验收执行 npm run test:live-eda -- --live-drc --out tmp/drc-new.json 和相关 test:live-*、test:release-*。选择未占用的报告文件名。不要并发操作嘉立创。Windows 本地具备嘉立创 CLI、Chrome、npm 依赖与 tmp/local-model 模型时，node scripts/check-release.mjs 会创建独立阶段快照并执行完整序列。查看 tmp/stage-*/report.json 和各套件日志。结果需注明历史 DRC、跳过项与是否实际安装新版插件。test:live-quiet 需要活跃用户工程和可读的前台句柄，跳过时不得声称已验证用户窗口未受影响。

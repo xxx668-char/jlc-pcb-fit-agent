@@ -834,6 +834,8 @@ async function pingCopilotServer() {
     ]);
     copilotState.connected = Boolean(st?.ok);
     txt.textContent = '已连接本地服务 · 连接设置';
+    txt.title = ['工作台 v' + st.version, st.localModel?.message, st.extension?.message, st.extension?.guidance].filter(Boolean).join('\n');
+    if ($('localNote') && st.localModel) $('localNote').textContent = st.localModel.message;
     models.setProviders(pv.providers);
     $('copilotScenarioSelect').innerHTML = (sc.scenarios || [])
       .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(plain(s.title))}</option>`)

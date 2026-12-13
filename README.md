@@ -1,6 +1,6 @@
 # JLC-PCB-Fit-Agent
 
-> **V1.0 开发与使用入口**　请先查看[工作流与支持范围](docs/V1_WORKFLOW.md)。工作台提供版本回退、后台核验、布线候选、STEP 装配预览和生产包。遇到问题时在左侧打开知识库，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
+> **V1.1 开发与使用入口**　请先查看[工作流与支持范围](docs/V1_WORKFLOW.md)。工作台提供版本回退、后台核验、布线候选、STEP 装配预览和生产包。遇到问题时在左侧打开知识库，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
 
 > 面向开源硬件改版与复刻的**嘉立创 EDA 板壳装配验收与安全闭环修复智能体**
 >
@@ -12,7 +12,11 @@
 
 安装 Node.js 22.18 以上版本，在项目目录执行 `npm ci`。运行 `npm run ui:start` 后打开 [AI 改板助手](http://127.0.0.1:4173)。默认使用内置免配演示，单独打开 PCB 不调用付费模型。
 
-如需在 Windows x64 上用 CPU 运行本机模型，首次执行 `npm run model:setup`，随后用 `npm run studio:start` 同时启动画板和 Qwen。在「模型设置」中选择「本机 Qwen」。两个启动命令共用 4173 端口，请任选其一。模型和运行库保存在 `tmp/local-model`，清理后需要重新安装。
+也可运行 `npm run studio:start`，默认监听本机 4173，与 `ui:start` 任选其一。端口占用时可用 `npm run studio:start -- --port 4175`，在扩展连接设置中填入相同地址。启动摘要和 `/api/status` 显示版本、扩展构建校验和本地模型状态。没有本机模型时仍可用内置演示，或自行配置 DeepSeek 和 OpenAI 兼容服务。
+
+需要本机 Qwen 时，在 Windows x64 首次执行 `npm run model:setup`，随后在单独终端运行 `npm run model:local`。确认 4184 已就绪后刷新工作台并在「模型设置」选择「本机 Qwen」。Web 服务不启动或关闭模型进程。
+
+执行 `npm run ext:build` 后运行 `node scripts/diagnose.mjs`，核对扩展包、同名 `.eext.json` 清单及 SHA-256。保存工作后在嘉立创「高级 → 扩展管理器」核对实际安装版本，按需手动导入当前包并检查启用状态。旧包与客户端配置保留。
 
 1. 在「对象导航」里选网络，按 **T / B / 1 / 2** 切层，按 **Shift + S** 单层查看。按 **?** 查看鼠标操作、测距和布线快捷键。
 2. 选择「联动」并排查看二维画板和三维外壳。「剖面」可以拖动剖切位置。器件以估算包络显示，实际限高需要核对器件尺寸。
@@ -34,8 +38,8 @@
 ```mermaid
 flowchart TD
     User["开发者 / AI 宿主 (Antigravity · Codex · Claude Code · Trae)"] --> Skill["L4 · 标准渐进式披露 Skill (skills/jlc-pcb-fit/SKILL.md)"]
-    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.0.0)"]
-    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.0.0 .eext)"]
+    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.1.0)"]
+    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.1.0 .eext)"]
 
     Skill --> Agent["L3 · Fit-Agent 编排层 (packages/fit-agent)<br/>Plan-and-Solve · ReAct · Reflection · Constraint Ledger · 多厂商 LLM 客户端"]
     WebUI --> Bridge
@@ -82,7 +86,7 @@ npm test
 - **入口 C · 嘉立创 EDA 专业版扩展**（请先启动本地画板服务）
   ```powershell
   npm run ext:build
-  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.0.0.eext
+  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.1.0.eext
   # 菜单进入 AI 改板助手 → 打开 AI 改板助手面板
   ```
 
@@ -124,9 +128,9 @@ npm run ext:build
 
 - `test:ui` 自动打包扩展，在独立浏览器环境中检查只读打开、模型和草稿持久化、图层、告警排版、ZIP 下载与停止生成。使用本机 Chrome，也可设置 `UI_BROWSER_CHANNEL=msedge` 或 `UI_BROWSER_PATH` 指向 Chromium 可执行文件。截图位于 `tmp/ui-e2e/`。
 - `test:live-eda` 默认运行真机格式校验和确定性几何、焊盘网络检查。加上 `--live-drc` 会打开临时工程并调用原生 PCB_Drc。默认报告位于 `benchmarks/results/live-eda-e2e-latest.json`。每项的 `drcSnapshots` 记录原生布尔值和违规数量，`gates.drc.passed` 表示未新增违规或发生退化。脚本核对源工程 SHA-256 并清理临时副本。可用 `PCB_CARD_DEMO` 指定卡套灯板夹具目录，目录不存在时会跳过两个本地用例。
-- `test:live-agent` 通过本地模拟中转站发送缩边和移孔工具调用，实际执行嘉立创检查、下载 ZIP、打开修复图页、选中并回读图元。真机脚本会短暂打开编辑器窗口，建议依次运行。
+- `test:live-agent` 通过本地模拟中转站发送缩边和移孔工具调用，实际执行嘉立创检查、下载 ZIP、后台打开修复图页、选中并回读图元。真机脚本应依次运行。
 - `test:studio` 用 Chrome 检查图层、草图、3D 装配、剖切和扩展面板事件。`test:live-studio` 把画板操作接到真实嘉立创会话并回读选区。`test:live-qwen` 使用本地模型做选区问答、草图建议和真实缩边复验。
-- `test:live-electrical` 用 Chrome、本机 Qwen 和嘉立创连续布线、移件，核对 ZIP 和实际图元。它和 `test:live-eda -- --live-drc` 默认使用后台窗口。若要观察六组基准检查的窗口，可执行 `npm run test:live-eda -- --live-drc --visible`。专门检查窗口打开和选中回读的 `test:live-agent`、`test:live-studio` 仍会打开可见窗口。
+- `test:live-electrical` 用 Chrome、本机 Qwen 和嘉立创连续布线、移件，核对 ZIP 和实际图元。所有自动检查仅使用后台会话。运行 `npm run test:live-quiet` 可对比 Win32 前台句柄、嘉立创窗口与会话清单，无活跃用户窗口时跳过。
 - `npm run demo:studio` 用 Chrome 和 FFmpeg 录制公开夹具的演示，结果保存为 `tmp/studio/PCB-Fit-demo.mp4`。片尾引用最近一次 `--live-drc` 的独立测试记录，请先运行真机测试。
 
 #### 四层板对照与人工 ECO

@@ -36,6 +36,26 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const envelope = (value) => ({ ok: true, value, logs: [], durationMs: 1 });
 const resultFor = (value) => ({ stdout: JSON.stringify(envelope(value)), stderr: '' });
 const flag = (argv, name) => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined;
+// Supply the native session inventory independently of the command assertions.
+function mockSessionClient({ execRunner, ...options }) {
+  const rows = new Map();
+  return createEdaCliClient({ ...options, async execRunner(exe, argv, opts) {
+    if (argv[1] === 'list') return resultFor([...rows.values()]);
+    let result;
+    try { result = await execRunner(exe, argv, opts); }
+    catch (error) { result = error; throw error; }
+    finally {
+      if (argv[0] === 'open' && result?.stdout) {
+        const row = JSON.parse(result.stdout).value;
+        if (row) rows.set(row.sessionId, { origin: 'cli', path: flag(argv, '--path'),
+          headless: flag(argv, '--headless') === 'true', ...row });
+      }
+    }
+    if (argv[1] === 'close') rows.delete(flag(argv, '--session'));
+    return result;
+  } });
+}
+
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 async function temp(t) {
@@ -215,7 +235,7 @@ test('open 轮询工程挂载，取得 UUID 后等待工程树就绪', async (t)
   let now = 0;
   const project = { uuid: 'mounted-project', name: 'test' };
   const pcbs = [{ uuid: 'pcb-1', name: 'PCB1' }];
-  const client = createEdaCliClient({ executable: 'fake', tempDir: directory, execRunner: async (exe, argv) => {
+  const client = mockSessionClient({ executable: 'fake', tempDir: directory, execRunner: async (exe, argv) => {
     if (argv[0] === 'open') return resultFor({ sessionId: 'one' });
     if (argv[0] === 'session') {
       assert.deepEqual(argv, ['session', 'close', '--session', 'one', '--destroy']);
@@ -250,7 +270,7 @@ test('visible cold start retries only the read-only readiness check once, on the
   const directory = await temp(t);
   for (const recover of [true, false]) {
     const calls = [];
-    const client = createEdaCliClient({ executable: 'fake', tempDir: directory, execRunner: async (_, argv) => {
+    const client = mockSessionClient({ executable: 'fake', tempDir: directory, execRunner: async (_, argv) => {
       calls.push(argv[0]);
       if (argv[0] === 'open') return resultFor({ sessionId: 'test-cold', origin: 'cli' });
       assert.equal(flag(argv, '--session'), 'test-cold');
@@ -271,10 +291,10 @@ test('visible cold start retries only the read-only readiness check once, on the
   }
 });
 
-test('无头挂载超时先销毁旧会话再回退有头，并拒绝关闭用户会话', async (t) => {
+test('拒绝可见回退和关闭用户会话，无头挂载超时清理本次会话', async (t) => {
   const directory = await temp(t);
   const events = [];
-  const client = createEdaCliClient({ executable: 'fake', tempDir: directory, execRunner: async (exe, argv) => {
+  const client = mockSessionClient({ executable: 'fake', tempDir: directory, execRunner: async (exe, argv) => {
     if (argv[0] === 'open') {
       const mode = flag(argv, '--headless');
       events.push('open:' + mode);
@@ -296,12 +316,9 @@ test('无头挂载超时先销毁旧会话再回退有头，并拒绝关闭用�
       dmt_Pcb: { async getAllPcbsInfo() { return []; } },
     }));
   } });
-  const opened = await client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0, fallbackToVisible:true });
-  assert.equal(opened.headless, false);
-  await client.closeSession(opened.sessionId);
+  await assert.rejects(client.openProject(path.join(revB, 'RevB.eprj3'), { fallbackToVisible:true }), /禁止/);
   await assert.rejects(client.closeSession('user-1'), /without CLI origin/);
-  assert.deepEqual(events, ['open:true', 'invoke:hidden', 'close:hidden', 'open:false', 'invoke:visible', 'close:visible']);
-  events.length = 0;
+  assert.deepEqual(events, []);
   await assert.rejects(client.openProject(path.join(revB, 'RevB.eprj3'), { mountTimeoutMs: 0 }), /project mount/);
   assert.deepEqual(events, ['open:true', 'invoke:hidden', 'close:hidden']);
 });
@@ -310,7 +327,7 @@ test('后台挂载延迟只重探测一次，随后限一次后台重建，清�
  const directory=await temp(t);
  for(const readyAt of [2,3,Infinity]){
   const events=[];let attempts=0,probes=0;
-  const client=createEdaCliClient({executable:'fake',tempDir:directory,execRunner:async(exe,argv)=>{
+  const client=mockSessionClient({executable:'fake',tempDir:directory,execRunner:async(exe,argv)=>{
    if(argv[0]==='open'){
     assert.equal(flag(argv,'--headless'),'true');events.push('open');
     return resultFor({sessionId:'hidden'+(++attempts),origin:'cli'});
@@ -333,7 +350,7 @@ test('后台挂载延迟只重探测一次，随后限一次后台重建，清�
 });
 
 test('open 返回用户会话时不执行 invoke 或 destroy', async () => {
-  const client = createEdaCliClient({ executable: 'fake', execRunner: async (exe, argv) => {
+  const client = mockSessionClient({ executable: 'fake', execRunner: async (exe, argv) => {
     assert.equal(argv[0], 'open');
     return resultFor({ sessionId: 'open-user', origin: 'user' });
   } });
@@ -349,7 +366,7 @@ async function mockRepair(t, { problems = () => [], drcDetails = () => [], docRe
   const sessions = new Map();
   let lastSession = 0;
   t.after(() => assert.equal(sessions.size, 0));
-  const client = createEdaCliClient({
+  const client = mockSessionClient({
     executable: 'mock-native', tempDir: workDir,
     execRunner: async (exe, argv) => {
       if (argv[0] === 'format') {
@@ -469,11 +486,12 @@ test('原生 DRC 按名称选板，并在选板或文档就绪失败时关闭会
   const fixture = await createProjectCopy(revB, path.join(mock.workDir, 'input'));
   const source = (await readFile(path.join(revA, pcbMember), 'utf8')).replace('"title":"PCB1"', '"title":"辅助板"');
   await writeFile(path.join(fixture.copyDir, 'pcb', 'A-other.epcb2'), source);
-  const result = await runProjectPcbDrc(mock.client, fixture.manifestPath, { pcbName: 'PCB1', headless: false });
+  await assert.rejects(runProjectPcbDrc(mock.client, fixture.manifestPath, { headless: false }), /后台/);
+  const result = await runProjectPcbDrc(mock.client, fixture.manifestPath, { pcbName: 'PCB1' });
   assert.equal(result.passed, true);
   assert.equal(result.totalViolations, 0);
   assert.equal(result.pcb.name, 'PCB1');
-  assert.equal(result.headless, false);
+  assert.equal(result.headless, true);
   assert.deepEqual(mock.docCalls, [['open', result.pcb.uuid], ['ready', 'tab-' + result.pcb.uuid]]);
   assert.deepEqual(mock.drcCalls, [['1', false], ['1', true]]);
   await assert.rejects(runProjectPcbDrc(mock.client, fixture.manifestPath, { pcbName: 'missing' }), /PCB not found/);
@@ -791,7 +809,7 @@ test('open、挂载与 DRC 超时均销毁本次会话，关闭失败可重试',
   for (const phase of ['open', 'mount', 'drc', 'close']) {
     const closes = [];
     let calls = 0;
-    const client = createEdaCliClient({ executable: 'fake', tempDir, execRunner: async (_, argv) => {
+    const client = mockSessionClient({ executable: 'fake', tempDir, execRunner: async (_, argv) => {
       if (argv[0] === 'open') {
         const response = resultFor({ sessionId: phase, origin: 'cli' });
         if (phase === 'open') throw Object.assign(new Error('timeout'), response, { killed: true });
@@ -808,7 +826,7 @@ test('open、挂载与 DRC 超时均销毁本次会话，关闭失败可重试',
       if (phase === 'close' && closes.length === 1) throw new Error('bridge busy');
       return resultFor({ status: 'closed' });
     } });
-    await assert.rejects(runProjectPcbDrc(client, 'copy.eprj3', { headless: false }),
+    await assert.rejects(runProjectPcbDrc(client, 'copy.eprj3', { mountTimeoutMs: 0 }),
       phase === 'close' ? /bridge busy/ : /timed out/);
     assert.deepEqual(closes, [phase]);
     await client.closeOwnedSessions();
@@ -821,20 +839,119 @@ test('open 超时无响应时只清理隔离副本路径唯一匹配的 CLI 会�
   const tempDir = await temp(t);
   const projectPath = path.join(tempDir, 'copy.eprj3');
   const closed = [];
+  let opened = false;
   const client = createEdaCliClient({
     executable: 'fake', tempDir, isolatedProjectRoot: tempDir,
     execRunner: async (_, argv) => {
-      if (argv[0] === 'open') throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      if (argv[0] === 'open') { opened = true; throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); }
       if (argv[1] === 'list') return resultFor({ sessions: [
-        { sessionId: 'user', origin: 'user', projectPath },
+        ...(opened ? [{ sessionId: 'user', origin: 'user', projectPath }] : []),
         { sessionId: 'other', origin: 'cli', projectPath: path.join(revA, 'RevA.eprj3') },
-        { sessionId: 'own', origin: 'cli', projectPath },
+        ...(opened ? [{ sessionId: 'own', origin: 'cli', headless: true, projectPath }] : []),
       ] });
       closed.push(flag(argv, '--session'));
       return resultFor({ status: 'closed' });
     },
   });
-  await assert.rejects(client.openProject(projectPath, { headless: false }), { code: 'ETIMEDOUT' });
-  await assert.rejects(client.openProject(path.join(revA, 'RevA.eprj3')), { code: 'ETIMEDOUT' });
+  await assert.rejects(client.openProject(projectPath, { mountTimeoutMs: 0 }), { code: 'ETIMEDOUT' });
+  await assert.rejects(client.openProject(path.join(revA, 'RevA.eprj3')), /拒绝接管/);
   assert.deepEqual(closed, ['own']);
+});
+
+test('两个客户端同时打开时整个生命周期互斥，失败后队列可继续', async t => {
+  const tempDir = await temp(t);
+  const events = [];
+  const client = id => mockSessionClient({ executable:'fake', tempDir, execRunner: async (_, argv) => {
+    if (argv[0] === 'open') {
+      events.push('open ' + id);
+      return resultFor({ sessionId:id });
+    }
+    if (argv[1] === 'close') {
+      events.push('close ' + id);
+      return resultFor({ status:'closed' });
+    }
+    if (id === 'bad') throw Error('probe failed');
+    assert.equal(JSON.parse(flag(argv, '--args')).mountTimeoutMs,25000);
+    return resultFor({ready:true,project:{uuid:id},pcbs:[]});
+  }});
+  const first = client('one'), next = client('two');
+  const bad = assert.rejects(client('bad').openProject('bad.eprj3'), /probe failed/);
+  const a = first.openProject('a.eprj3'), b = next.openProject('b.eprj3');
+  await bad;
+  await a;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events,['open bad','close bad','open one']);
+  await first.closeOwnedSessions();
+  await b;
+  await Promise.all([next.closeSession('two'),next.closeOwnedSessions()]);
+  assert.deepEqual(events,['open bad','close bad','open one','close one','open two','close two']);
+});
+
+test('不能关闭其他 CLI 的会话，归属转为 user 后禁止调用和销毁', async t => {
+  const tempDir = await temp(t);
+  const rows = [{sessionId:'foreign',origin:'cli',headless:true,path:path.resolve('other.eprj3')}];
+  const events = [];
+  const client = createEdaCliClient({executable:'fake',tempDir,execRunner:async (_,argv)=>{
+    if (argv[1] === 'list') return resultFor(rows);
+    events.push(argv[0]);
+    if (argv[0] === 'open') {
+      rows.push({sessionId:'mine',origin:'cli',headless:true,path:flag(argv,'--path')});
+      return resultFor({sessionId:'mine'});
+    }
+    return resultFor({ready:true,project:{uuid:'demo'},pcbs:[]});
+  }});
+  await assert.rejects(client.closeSession('foreign'), /ownership/);
+  await client.openProject('demo.eprj3');
+  rows[1].origin = 'user';
+  await assert.rejects(client.invoke('mine',''), /归属/);
+  await assert.rejects(client.closeSession('mine'), /归属/);
+  assert.deepEqual(events,['open','invoke']);
+});
+
+test('并发改板按整个事务串行，四层板将两次挂载预算调整至 30 秒', async t => {
+  const events = [];
+  const root = path.resolve(benchmarkDir, '../four-layer-dense');
+  const jobs = [];
+  for (const id of ['a','b']) {
+    const mock = await mockRepair(t);
+    const open = mock.client.openProject;
+    mock.client.openProject = (file, options) => {
+      assert.equal(options.headless, true);
+      assert.equal(options.fallbackToVisible, false);
+      assert.equal(options.mountTimeoutMs, id === 'a' ? 25000 : 30000);
+      events.push(id);
+      return open(file,options);
+    };
+    const options = id === 'a' ? {} : {
+      baselinePath:path.join(root,'RevA'), candidateProjectDir:path.join(root,'RevB-inner-safe'),
+      stlPath:path.join(root,'housing.stl'), rules:JSON.parse(await readFile(path.join(root,'fixed.json'))),
+    };
+    jobs.push(() => repair(mock,options));
+  }
+  const results = await Promise.all(jobs.map(run => run()));
+  assert.deepEqual(results.map(r=>r.status),['repaired','repaired']);
+  assert.deepEqual(events,['a','a','b','b']);
+  await assert.rejects(executeGatedRepair({fallbackToVisible:true}), /只允许后台/);
+});
+
+test('子进程模拟 SIGINT、SIGTERM 和 exit 按退出方式执行清理，不重复注册', async () => {
+  const module = new URL('../src/background.js',import.meta.url).href;
+  for (const [signal,code] of [['SIGINT',130],['SIGTERM',143],['exit',0]]) {
+    const source = `
+      import {trackSession, tracked} from '${module}';
+      import {writeSync} from 'node:fs';
+      const count = process.listenerCount('exit');
+      await tracked(async()=>{});
+      await tracked(async()=>{});
+      if (process.listenerCount('exit') !== count + 1) throw Error('duplicate hooks');
+      const unregister = trackSession({
+        async close() { writeSync(1, 'async'); unregister(); },
+        closeSync() { writeSync(1, 'sync'); }
+      });
+      if ('${signal}' !== 'exit') process.emit('${signal}');
+    `;
+    const result = await exec(process.execPath,['--input-type=module','-e',source]).catch(e=>e);
+    assert.equal(result.code ?? 0,code,result.stderr);
+    assert.equal(result.stdout,code ? 'async' : 'sync');
+  }
 });

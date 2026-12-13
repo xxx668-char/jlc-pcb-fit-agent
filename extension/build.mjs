@@ -2,9 +2,11 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
+import { appVersion, sha256 } from '../scripts/runtime-status.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(__dirname, 'extension.json'), 'utf8'));
+if (manifest.version !== appVersion) throw Error('extension.json 与 package.json 版本不一致，请同步后重新构建');
 
 let esbuild;
 try {
@@ -55,6 +57,10 @@ zip.file('iframe/index.html', await readFile(path.join(__dirname, 'iframe/index.
 const outDir = path.join(__dirname, 'build', 'dist');
 await mkdir(outDir, { recursive: true });
 const outFile = path.join(outDir, `${manifest.name}_v${manifest.version}.eext`);
+// Preserve the same digest across repeated UI test builds.
+zip.forEach((_, entry) => { entry.date = new Date('2000-01-01T00:00:00Z'); });
 const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 await writeFile(outFile, bytes);
-console.log(outFile);
+const metadata = { file: path.basename(outFile), version: appVersion, sha256: sha256(bytes), bytes: bytes.length };
+await writeFile(outFile + '.json', JSON.stringify(metadata, null, 2) + '\n');
+console.log(outFile, 'SHA-256', metadata.sha256);

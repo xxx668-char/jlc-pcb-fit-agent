@@ -35,8 +35,8 @@ import { extractPcbScene } from './pcb-preview.js';
 import { createRepairStore } from './repairs.js';
 import { resolvedPath } from '../../fit-agent/src/evidence.js';
 
+import { appVersion, extensionStatus, localModelStatus } from '../../../scripts/runtime-status.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const {version:appVersion}=JSON.parse(await readFile(path.join(__dirname,'../../../package.json'),'utf8'));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const publicDir = path.resolve(__dirname, '..', 'public');
 const benchmarksDir = path.join(repoRoot, 'benchmarks');
@@ -941,14 +941,15 @@ async function discoverEvalResults() {
   return reports;
 }
 
-async function activeSessions(client,owned = new Set()) {
+async function activeSessions(client, owned) {
   const { value } = await client.sessionList();
   const sessions = Array.isArray(value) ? value : value?.sessions ?? [];
-  return sessions.filter(s => s.sessionId != null && (!s.status || s.status === 'alive') && (!s.headless || owned.has(s.sessionId)));
+  return sessions.filter(s => s.sessionId != null && (!s.status || s.status === 'alive') &&
+    (owned ? s.origin === 'cli' && s.headless === true && owned.has(String(s.sessionId)) : !s.headless));
 }
 
-async function resolveCanvasSession(client, requested, owned) {
-  const list = await activeSessions(client,owned);
+async function resolveCanvasSession(client, requested, owned, readOnly = false) {
+  const list = (await activeSessions(client,owned)).filter(s => readOnly || s.origin === 'cli');
   if (!requested) return list[0]?.sessionId;
   return list.find(s => String(s.sessionId) === String(requested))?.sessionId;
 }
@@ -958,7 +959,7 @@ export function createDashboardServer({
   openClient = createEdaCliClient, quietDelivery=false,
 } = {}) {
   const electrical = pendingEdits();
-  const quietSessions = new Set();
+  const quietSessions = quietDelivery ? new Set() : null;
   return http.createServer(async (req, res) => {
     try {
       const origin=req.headers.origin;
@@ -978,11 +979,12 @@ export function createDashboardServer({
       const url = new URL(req.url, 'http://127.0.0.1');
 
       if (req.method === 'GET' && url.pathname === '/api/status') {
+        const health = Promise.all([extensionStatus(), localModelStatus()]);
         let eda = { available: false, connected: false, version: null, bridgeVersion: null, sessions: [] };
         try {
           const client = openClient();
           const doc = await client.doctor();
-          const sessions = await activeSessions(client);
+          const sessions = await activeSessions(client, quietSessions);
           eda = {
             available: true,
             executable: client.detectExecutable(),
@@ -993,9 +995,10 @@ export function createDashboardServer({
         } catch (err) {
           eda.error = err.message;
         }
+        const [extension, localModel] = await health;
         return sendJson(res, 200, {
           ok: true,
-          version: appVersion,
+          version: appVersion, extension, localModel,
           project: 'JLC-PCB-Fit-Agent',
           repoRoot,
           cardDemoDir, cardDemoAvailable: await exists(path.join(cardDemoDir, 'portable-examples', 'card.json')),
@@ -1031,7 +1034,7 @@ export function createDashboardServer({
         }
         const work=await tempRun('production-');
         try{
-          const data=await productionZip(source,work,createEdaCliClient({tempDir:work}),options);
+          const data=await productionZip(source,work,createEdaCliClient({tempDir:work,isolatedProjectRoot:work}),options);
           res.writeHead(200,{'Content-Type':'application/zip','Cache-Control':'no-store'});
           return res.end(data);
         }finally{await rm(work,{force:true,recursive:true,maxRetries:4})}
@@ -1051,7 +1054,7 @@ export function createDashboardServer({
         }
         if (operation === 'open-in-eda' && req.method === 'POST') {
           const opened=await repairs.open(id,openClient(),{headless:quietDelivery});
-          if(quietDelivery)quietSessions.add(opened.sessionId);
+          if(quietDelivery)quietSessions.add(String(opened.sessionId));
           return sendJson(res,200,opened);
         }
         return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
@@ -1170,7 +1173,7 @@ export function createDashboardServer({
               : modelClient({ provider, model, baseUrl, apiKey });
 
           const edaClient = !stlPath ? undefined : runLiveDrc || edit || provider !== 'mock'
-            ? createEdaCliClient({ tempDir: runWorkDir }) : await scenarioFormatClient(runWorkDir);
+            ? createEdaCliClient({ tempDir: runWorkDir, isolatedProjectRoot: runWorkDir }) : await scenarioFormatClient(runWorkDir);
 
           const controller = new AbortController();
           res.once('close', () => { if (!res.writableEnded) controller.abort(); });
@@ -1338,7 +1341,7 @@ export function createDashboardServer({
         const body = await readRequestBody(req);
         try {
           const client = openClient();
-          const targetSession = await resolveCanvasSession(client, body.sessionId, quietSessions);
+          const targetSession = await resolveCanvasSession(client, body.sessionId, quietSessions, true);
           if (!targetSession) {
             return sendJson(res, 200, {
               ok: false,

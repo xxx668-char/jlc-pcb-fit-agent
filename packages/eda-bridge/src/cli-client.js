@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { acquireSession, checkRunning, tracked, trackSession } from './background.js';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -77,10 +78,21 @@ function cliError(command, raw) {
   return error;
 }
 
+function sessionRows({ value }) {
+  const rows = Array.isArray(value) ? value : value?.sessions;
+  if (!Array.isArray(rows)) throw Error('无法验证嘉立创会话列表');
+  return rows;
+}
+const sessionKey = row => String(row.sessionId ?? row.id);
+const matchesFile = (row, file) => {
+  const name = row.projectPath ?? row.path;
+  return typeof name === 'string' && path.isAbsolute(name) && path.relative(file, name) === '';
+};
+
 export function createEdaCliClient({ executable, execRunner, tempDir = process.cwd(), isolatedProjectRoot } = {}) {
   const runner = execRunner ?? defaultRunner;
   const codeDirectory = path.resolve(tempDir);
-  const ownedSessions = new Set();
+  const ownedSessions = new Map();
   let selectedExecutable;
 
   function detectExecutable() {
@@ -156,6 +168,11 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
   }
 
   async function invoke(sessionId, code, { timeoutMs = defaultTimeoutMs, args } = {}) {
+    const lease = ownedSessions.get(String(sessionId));
+    if (lease) {
+      checkRunning();
+      if (!verifyOwner(sessionRows(await sessionList()), lease)) throw Error('会话已关闭');
+    }
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxInvokeTimeoutMs) {
       throw new RangeError(`timeoutMs must be an integer from 1 to ${maxInvokeTimeoutMs}`);
     }
@@ -174,22 +191,65 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
     }
   }
 
+  function verifyOwner(rows, { id, filename, hidden }) {
+    const matches = rows.filter(row => sessionKey(row) === id);
+    if (!matches.length || (matches.length === 1 && matches[0].status === 'closed')) return false;
+    const [row] = matches;
+    if (matches.length !== 1 || row.origin !== 'cli' || row.headless !== hidden || !matchesFile(row, filename))
+      throw Object.assign(Error('拒绝操作归属、路径或后台状态不匹配的会话 ' + id), { code: 'OWNER_CHANGED' });
+    return true;
+  }
+
+  const destroyArgs = id => ['session', 'close', '--session', id, '--destroy'];
+  function remember(id, filename, hidden) {
+    const lease = { id, filename, hidden };
+    ownedSessions.set(id, lease);
+    if (hidden) lease.unregister = trackSession({
+      close: () => closeSession(id),
+      closeSync() {
+        if (execRunner) return; // Never launch a real binary for a simulated client.
+        const sync = argv => {
+          const raw = parseEnvelope(execFileSync(selectedExecutable, argv, {
+            encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 64 * 1024 * 1024,
+          }));
+          if (!raw.ok) throw cliError('session', raw);
+          return raw;
+        };
+        if (verifyOwner(sessionRows(sync(['session', 'list'])), lease)) sync(destroyArgs(id));
+      },
+    });
+    return lease;
+  }
+
   async function closeSession(sessionId) {
     const id = String(sessionId);
-    if (!ownedSessions.has(id)) {
-      const { value } = await sessionList();
-      const sessions = Array.isArray(value) ? value : value?.sessions;
-      const session = sessions?.find((item) => String(item.sessionId ?? item.id) === id);
-      if (session?.origin !== 'cli') throw new Error(`Refusing to close session ${id} without CLI origin`);
+    const lease = ownedSessions.get(id);
+    if (!lease) throw Error('Refusing to close session without CLI origin and local ownership: ' + id);
+    if (lease.closing) return lease.closing;
+    lease.closing = (async () => {
+      try {
+        const live = verifyOwner(sessionRows(await sessionList()), lease);
+        const result = live ? await run(destroyArgs(id)) : undefined;
+        forget();
+        return result;
+      } catch (error) {
+        if (error.code === 'OWNER_CHANGED') forget();
+        throw error;
+      } finally {
+        lease.closing = null;
+        lease.unlock?.();
+      }
+    })();
+    return lease.closing;
+    function forget() {
+      ownedSessions.delete(id);
+      lease.unregister?.();
     }
-    const result = await run(['session', 'close', '--session', id, '--destroy']);
-    ownedSessions.delete(id);
-    return result;
   }
 
   async function closeOwnedSessions() {
     const errors = [];
-    for (const id of [...ownedSessions]) {
+    for (const id of [...ownedSessions.keys()]) {
       try {
         await closeSession(id);
       } catch (error) {
@@ -201,30 +261,44 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
 
   // Only recover by exact manifest path inside a caller-owned, unique scratch tree.
   // A session-list diff or project title alone could target another CLI user.
-  async function recoverOpen(filename) {
+  async function recoverOpen(filename, previous) {
     if (!isolatedProjectRoot) return;
     const relative = path.relative(isolatedProjectRoot, filename);
     if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return;
-    const { value } = await sessionList();
-    const sessions = Array.isArray(value) ? value : value?.sessions;
-    const matches = sessions?.filter(s => {
-      const file = s.projectPath ?? s.path;
-      return s.origin === 'cli' && typeof file === 'string' && path.isAbsolute(file)
-        && path.relative(filename, file) === '';
-    });
+    const matches = sessionRows(await sessionList()).filter(s => s.origin === 'cli' && s.headless === true
+      && s.status !== 'closed' && !previous.has(sessionKey(s)) && matchesFile(s, filename));
     if (matches?.length === 1) return matches[0].sessionId ?? matches[0].id;
   }
 
-  async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = false, mountTimeoutMs = 15000 } = {}) {
+  async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = false, mountTimeoutMs = 25000 } = {}) {
+    if (fallbackToVisible !== false || typeof headless !== 'boolean') throw Error('禁止后台会话回退到可见窗口');
+    const filename = path.resolve(projectEprj3Path);
+    // Visible opens are reserved for the explicit open-copy button.
+    if (!headless) return mount(filename, false, mountTimeoutMs);
+    const unlock = await acquireSession();
+    try {
+      return await tracked(() => mount(filename, true, mountTimeoutMs, unlock));
+    } catch (error) {
+      unlock();
+      throw error;
+    }
+  }
+
+  async function mount(filename, hidden, mountTimeoutMs, unlock) {
     const readyTimeoutMs = projectReadyTimeoutMs;
     const timeoutMs = mountTimeoutMs + readyTimeoutMs + 5000;
     if (!Number.isInteger(mountTimeoutMs) || mountTimeoutMs < 0 || timeoutMs > maxInvokeTimeoutMs) {
       throw new RangeError('Invalid mountTimeoutMs');
     }
-    const filename = path.resolve(projectEprj3Path);
     // Only retry acquiring a saved project. The caller has not executed any board commands yet.
-    const modes = !headless ? [false] : fallbackToVisible ? [true, false] : mountTimeoutMs ? [true,true] : [true];
-    for (const [attempt,hidden] of modes.entries()) {
+    const attempts = hidden && mountTimeoutMs ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      checkRunning();
+      const prior = sessionRows(await sessionList());
+      if (prior.some(s => s.status !== 'closed' && matchesFile(s, filename)))
+        throw Error('工程已在其他会话中打开，拒绝接管');
+      const previous = new Set(prior.map(sessionKey));
+      checkRunning();
       let sessionId, failure, transferred = false;
       try {
         let opened;
@@ -239,7 +313,7 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
           failure ??= new Error('open returned no session ID');
           let recovered;
           try {
-            recovered = await recoverOpen(filename);
+            if (hidden) recovered = await recoverOpen(filename, previous);
           } catch (lookupError) {
             throw new AggregateError([failure, lookupError],
               `${failure.message}. Cannot verify session cleanup: ${lookupError.message}`);
@@ -253,10 +327,14 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
         }
         if (opened.origin === 'user') throw new Error(`open returned user session ${id}`);
         if (opened.origin != null && opened.origin !== 'cli') throw new Error('Unknown session origin');
-        sessionId = String(id);
-        ownedSessions.add(sessionId);
+        if (previous.has(String(id)) || ownedSessions.has(String(id))) throw Error('拒绝接管已有会话');
+        const lease = remember(String(id), filename, hidden);
+        sessionId = lease.id;
         if (failure) throw failure;
-        const probe = () => invoke(sessionId, waitForProject, { timeoutMs, args: { mountTimeoutMs, readyTimeoutMs } });
+        const probe = () => {
+          checkRunning();
+          return invoke(sessionId, waitForProject, { timeoutMs, args: { mountTimeoutMs, readyTimeoutMs } });
+        };
         // On cold starts the renderer can miss the first invocation while the
         // bridge is already up. Only retry the read-only probe, never a write.
         let mounted;
@@ -277,12 +355,14 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
         if (mounted?.ready !== true || !mounted.project?.uuid || !Array.isArray(mounted.pcbs)) {
           throw new Error('Project readiness check returned incomplete project information');
         }
-        transferred = true; // runProjectPcbDrc takes over cleanup on success.
+        checkRunning();
+        lease.unlock = unlock;
+        transferred = true;
         return { sessionId, headless: hidden, project: mounted.project, pcbs: mounted.pcbs };
       } catch (error) {
         failure = error;
         const timedOut = ['PROJECT_NOT_READY', 'REQUEST_TIMEOUT', 'ETIMEDOUT'].includes(error.code);
-        if (!(sessionId && hidden && attempt+1<modes.length && timedOut)) throw error;
+        if (!(sessionId && attempt + 1 < attempts && timedOut)) throw error;
       } finally {
         if (sessionId && !transferred) {
           try {

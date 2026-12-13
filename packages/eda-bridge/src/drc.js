@@ -203,8 +203,9 @@ export function verifyElectricalReadback(patch,actual){
 }
 
 export async function runProjectPcbDrc(client, projectEprj3Path, { pcbName, pcbUuid, expectedPatch, headless = true,
-  fallbackToVisible = false, timeoutMs = 45000 } = {}) {
-  const opened = await client.openProject(projectEprj3Path, { headless, fallbackToVisible });
+  fallbackToVisible = false, timeoutMs = 45000, mountTimeoutMs } = {}) {
+  if (headless !== true || fallbackToVisible) throw Error('原生 DRC 只允许后台会话');
+  const opened = await client.openProject(projectEprj3Path, { headless, fallbackToVisible, mountTimeoutMs });
   try {
     const selected = pcbUuid !== undefined ? opened.pcbs.filter((pcb) => pcb.uuid === pcbUuid)
       : pcbName !== undefined ? opened.pcbs.filter((pcb) => pcb.name === pcbName || pcb.title === pcbName)

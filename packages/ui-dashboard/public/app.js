@@ -1438,6 +1438,8 @@ async function init() {
 
     // Status pill & live JLCEDA sessions
     const pill = $('edaPill');
+    pill.title = ['工作台 v' + stRes.version, stRes.localModel?.message, stRes.extension?.message, stRes.extension?.guidance].filter(Boolean).join('\n');
+    if ($('localNote') && stRes.localModel) $('localNote').textContent = stRes.localModel.message;
     const sessions = stRes.eda?.sessions ?? [];
     if (sessions.length && stRes.eda?.connected) {
       pill.className = 'status-pill ok';

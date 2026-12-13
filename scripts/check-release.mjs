@@ -52,10 +52,10 @@ report.sourceSha256 = createHash('sha256')
   )
   .digest('hex');
 const suites = [
+  ['build', 'run', 'ext:build'],
   ['unit', 'test'],
   ['ui', 'run', 'test:ui'],
   ['board', 'run', 'test:studio'],
-  ['build', 'run', 'ext:build'],
   [
     'baseline',
     'run',
@@ -70,6 +70,7 @@ const suites = [
   ],
   ['format', 'run', 'test:live-eda', '--', '--out', 'tmp/format.json'],
   ['drc', 'run', 'test:live-eda', '--', '--live-drc'],
+  ['quiet', 'run', 'test:live-quiet'],
   ['agent', 'run', 'test:live-agent'],
   ['studio', 'run', 'test:live-studio'],
   ['qwen', 'run', 'test:live-qwen'],
@@ -99,7 +100,7 @@ for (const [name, ...args] of suites) {
   const fd = fs.openSync(log, 'w');
   const r = spawnSync(process.execPath, [npm, ...args], {
     cwd,
-    env: { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, npm_config_cache: path.join(dir, 'npm-cache') },
+    env: { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, npm_config_cache: path.join(tmp, 'npm-cache') },
     windowsHide: true,
     stdio: ['ignore', fd, fd],
   });
@@ -137,7 +138,7 @@ for (const [name, ...args] of suites) {
   report.checks.push(row);
   report.updated = new Date().toISOString();
   fs.writeFileSync(path.join(cwd, 'report.json'), JSON.stringify(report, null, 2));
-  if (r.status !== 0 || row.skipped || row.cancelled || row.fail) {
+  if (r.status !== 0 || (row.skipped && name !== 'quiet') || row.cancelled || row.fail) {
     process.exitCode = 1;
     console.log(body.slice(-800));
   }
