@@ -49,10 +49,21 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
   const dashboard = createDashboardServer({ repairs: createRepairStore(path.join(root, 'repairs')) });
   const hits = [];
   const started = Promise.withResolvers(), cancelled = Promise.withResolvers();
-  let hold = false;
+  let hold = false, streaming=false;
+  const sendTail=Promise.withResolvers(), upstream=[];
   const relay = createServer(async (req, res) => {
-    for await (const _ of req) { /* read the entire request */ }
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    if (chunks.length) upstream.push(JSON.parse(Buffer.concat(chunks)));
     hits.push(req.method + ' ' + req.url);
+    if (streaming) {
+      res.setHeader('Content-Type','text/event-stream');
+      const event=(content,finish_reason=null)=>'data: '+JSON.stringify({choices:[{delta:{content,reasoning_content:'private-chain'},finish_reason}]})+'\r\n\r\n';
+      res.write(event('先核对 <img>'));
+      await sendTail.promise;
+      res.end(event('再检查。','stop')+'data: [DONE]\n\n');
+      return;
+    }
     if (hold) {
       res.once('close', cancelled.resolve);
       started.resolve();
@@ -183,7 +194,7 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
       json: { ok: true, sessionId: 'delivery-session', name: 'PCB1' },
     }));
     await page.route('**/api/eda-locate', route => route.fulfill({ json: { ok: true } }));
-    await page.getByText('🚀 在嘉立创打开修好的板子', { exact: true }).click();
+    await page.getByText('在嘉立创后台验证副本', { exact: true }).click();
     await page.waitForSelector('#edaSessionSelect:visible');
     assert.equal(await page.inputValue('#edaSessionSelect'), 'delivery-session');
     const [request] = await Promise.all([
@@ -195,7 +206,9 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
   });
 
   await t.test('test connection, model dropdown, persisted settings and draft', async () => {
+    assert.equal(await page.innerText('#btnModelSettings'), '模型设置');
     await click('#btnModelSettings');
+    assert.equal(await page.innerText('#modelTitle'), '模型设置');
     await page.selectOption('#agentProvider', 'deepseek');
     assert.equal(await page.inputValue('#agentModel'), 'deepseek-chat');
     await page.selectOption('#agentProvider', 'relay');
@@ -239,16 +252,133 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
     await page.getByText('本地模拟回答 <test>', { exact: true }).waitFor();
     assert.deepEqual(agents, ['mock', 'relay']);
     assert.equal(hits.length, 3);
+    assert.equal(await page.inputValue('#agentTask'), '');
+  });
+
+  await t.test('capabilities reply is local and clears the saved composer without changing the board', async () => {
+    const before = await page.evaluate(() => window.jlcFitReadState().boardSha256);
+    await page.fill('#agentTask', '你能做什么');
+    await click('#btnRunAgent');
+    await page.getByText('你能做什么', {exact:true}).waitFor();
+    assert.match(await page.innerText('.assistant-help'), /原理图和 PCB/);
+    assert.equal(await page.inputValue('#agentTask'), '');
+    assert.equal(await page.evaluate(() => localStorage.getItem('pcb-fit.draft.agentTask')), '""');
+    assert.equal(await page.evaluate(() => window.jlcFitReadState().boardSha256), before);
+    assert.deepEqual(agents, ['mock', 'relay']);
+    assert.equal(hits.length, 3);
   });
   await t.test('stop aborts the pending upstream request', { timeout: 15000 }, async () => {
     hold = true;
+    await page.fill('#agentTask', '只读检查电源走线');
     await click('#btnRunAgent');
+    assert.equal(await page.inputValue('#agentTask'), '');
     await started.promise;
     await click('#btnStopAgent');
     await cancelled.promise;
     await page.waitForSelector('#btnRunAgent:enabled');
     assert.equal(hits.length, 4);
+    assert.equal(await page.inputValue('#agentTask'), '只读检查电源走线');
     hold = false;
+  });
+
+  await t.test('real HTTP SSE → NDJSON → safe incremental text before the upstream response ends',async()=>{
+    streaming=true;
+    await page.fill('#agentTask','只读，解释上一次的结果');
+    await click('#btnRunAgent');
+    const live=page.locator('.live-answer:visible');
+    try {
+      await live.waitFor();
+      assert.equal(await page.inputValue('#agentTask'), '');
+      await page.fill('#agentTask', '我的下一条草稿');
+      assert.equal(await live.textContent(),'先核对 <img>');
+      assert.equal(await live.locator('img').count(),0);
+      assert.equal(upstream.at(-1).stream,true);
+      assert.ok(upstream.at(-1).messages.some(m=>m.role==='assistant' && m.content==='本地模拟回答 <test>'));
+      assert.equal(await page.isVisible('#btnStopAgent'),true);
+    } finally {sendTail.resolve();streaming=false;}
+    await page.getByText('先核对 <img>再检查。',{exact:true}).waitFor();
+    assert.equal(await page.locator('.live-answer').count(),0);
+    assert.equal(await page.inputValue('#agentTask'), '我的下一条草稿');
+    assert.doesNotMatch(await page.innerText('#chatStream'),/private-chain/);
+  });
+
+  await t.test('local layout review, evidence focus and isolated power preview never use the configured relay', async () => {
+    const draft = await page.inputValue('#agentTask');
+    const initial = hits.length;
+    const requests = [];
+    const capture = r => { if (r.url() === url + '/api/run-agent') requests.push(r.postDataJSON()); };
+    page.on('request',capture);
+    await page.getByRole('button',{name:'电赛审板',exact:true}).click();
+    const form = page.getByRole('dialog',{name:'电赛审板'});
+    await form.getByLabel('额外电源网').fill('GND');
+    await form.getByText('体验四层样板').click();
+    await form.getByRole('alert').waitFor();
+    assert.equal(requests.length,0);
+    await form.getByLabel('额外电源网').fill('');
+    await form.getByLabel('晶振最远距离').fill('4.5');
+    await form.getByText('体验四层样板').click();
+    const review = page.locator('.layout-review').last();
+    await review.waitFor();
+    assert.equal(await page.inputValue('#agentTask'),draft);
+    await review.getByRole('button',{name:'去耦电容 3'}).click();
+    await review.getByRole('button',{name:/U1\.6.*C2\.1/}).click();
+    assert.equal(await page.locator('#layoutFocus circle').count(),2);
+    assert.match(await page.textContent('#layoutFocus text'),/11\.09065 mm/);
+    for (const [w,h] of [...viewports,[1180,780]]) await checkLayout(page,w,h,'layout');
+    await review.getByRole('button',{name:'晶振 2'}).click();
+    assert.equal(await review.locator('.layout-item.review').count(),1);
+    await review.getByRole('button',{name:'接口保护 2'}).click();
+    assert.equal(await review.locator('.layout-item.unknown').count(),2);
+    for (const [name,type] of [['导出审板报告','html'],['导出审板 JSON','json']]) {
+      const [download] = await Promise.all([page.waitForEvent('download'), review.getByRole('button',{name}).click()]);
+      const contents = await readFile(await download.path(),'utf8');
+      assert.doesNotMatch(contents,/<script|local-fake|apiKey|newProjectDir/i);
+      if (type === 'json') {
+        const r = JSON.parse(contents);
+        assert.equal(r.total,8);
+        assert.equal(r.profile.crystalMm,4.5);
+        assert.match(r.sourceSha256,/^[a-f0-9]{64}$/);
+      } else assert.match(contents,/U1\.6.*C2\.1/);
+    }
+    await review.getByRole('button',{name:'电源线宽 1'}).click();
+    await review.locator('.layout-location').click();
+    assert.equal(await page.locator('#layoutFocus circle').count(),1);
+    await review.getByRole('button',{name:/预检加粗/}).click();
+    await page.locator('.proposal-item.is-blocked').waitFor();
+    assert.equal(await page.locator('.proposal-item').count(),1);
+    assert.equal(await page.textContent('#verdictLabel'),'暂无可执行项');
+    assert.equal(await page.locator('#layoutFocus').count(),0);
+    assert.match(await page.innerText('.proposal-item'),/3V3/);
+    assert.equal(await page.locator('.proposal-footer').count(),0);
+    await review.getByRole('button',{name:/预检加粗/}).click();
+    assert.equal(requests.length,2);
+    assert.ok(requests.every(r => r.provider === 'mock' && r.readOnly && !r.apiKey && !r.baseUrl));
+    assert.equal(hits.length,initial);
+    page.off('request',capture);
+    await page.setViewportSize({width:1440,height:900});
+  });
+
+  await t.test('schematic mismatch and power evidence share the canvas, remain local and fit the narrow view',async()=>{
+    const initial=hits.length;
+    await click('#layoutOpen');
+    await click('#engOptions summary');
+    const buffer=Buffer.from('(\nXT_IN\nU1-7\nY1-3\n)\n(\nXT_OUT\nU1-11\nY1-1\n)');
+    await page.setInputFiles('#engNetlist',{name:'reference.net',mimeType:'text/plain',buffer});
+    await page.check('#engPower');
+    await page.setViewportSize({width:760,height:820});
+    await page.getByText('体验四层样板').click();
+    const card=page.locator('.layout-review').last();
+    await card.locator('.eng-schematic').waitFor();
+    assert.match(await card.innerText(),/2 \/ 4 个引脚一致/);
+    assert.match(await card.innerText(),/120\.757 mV/);
+    await card.locator('.eng-schematic button').first().click();
+    assert.equal(await page.locator('#layoutFocus circle').count(),1);
+    await card.locator('.eng-power .layout-location').click();
+    assert.equal(await page.locator('#layoutFocus circle').count(),1);
+    for(const [w,h] of viewports) await checkLayout(page,w,h,'joint');
+    await page.setViewportSize({width:1440,height:900});
+    await page.screenshot({path:path.join(output,'joint.png')});
+    assert.equal(hits.length,initial);
   });
 
   await t.test('selection pill, batch proposal commit, patch review dialog and chat rollback', async () => {
@@ -296,10 +426,26 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
     const send = await page.locator('#btnRunCopilotAgent').boundingBox();
     assert.ok(send && send.y + send.height <= 740);
     await checkLayout(page, 760, 850, 'panel');
+    assert.equal(await page.innerText('#btnModelSettings'), '模型设置');
+    await page.fill('#copilotTask','你能做什么？');
+    await page.press('#copilotTask','Enter');
+    await page.locator('#copilotOutput .assistant-help').waitFor();
+    assert.equal(await page.inputValue('#copilotTask'), '');
     await click('#btnModelSettings');
     await page.waitForSelector('#modelSettings');
     await click('#closeSettings');
-    assert.equal(hits.length, 4);
+    await page.locator('#nativePaths summary').click();
+    await page.fill('#copilotNewDir',path.join(repo,'benchmarks','complex-mcu'));
+    await page.locator('#nativePaths summary').click();
+    await click('#engOptions summary');
+    await page.check('#engPower');
+    await click('#engOptions summary');
+    await click('#reviewLayout');
+    await page.waitForSelector('.layout-review');
+    assert.equal(await page.locator('.layout-item').count(),8);
+    await checkLayout(page,760,850,'panel-review');
+    assert.match(await page.innerText('.eng-power'),/120\.757 mV/);
+    assert.equal(hits.length, 5);
   });
   assert.deepEqual(errors, []);
 });

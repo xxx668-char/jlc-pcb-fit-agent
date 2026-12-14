@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import { serializedRepair } from '../../eda-bridge/src/background.js';
 import { createProjectCopy } from '../../eda-bridge/src/transaction.js';
 import { readPatchDocument } from '../../core-geometry/src/epcb2.js';
-import { objMesh } from './model-library.js';
+import { coloredObj,readDiffuse } from './model-library.js';
 
 const generate = `
   const {pcbUuid}=__CLI__.args;
@@ -24,19 +24,25 @@ const generate = `
 `;
 const cache = new Map();
 const hash = (b) => createHash('sha256').update(b).digest('hex');
-async function decode(bytes) {
-  if (bytes.subarray(0, 2).toString() !== 'PK') return objMesh(bytes);
+async function inflate(file,limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const b of new Readable().wrap(file.nodeStream())) {
+    size += b.length;
+    if (size>limit) throw Error('展开后模型超过尺寸上限');
+    chunks.push(b);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function decodeNative(bytes) {
+  if (bytes.subarray(0, 2).toString() !== 'PK') return coloredObj(bytes);
   const zip = await JSZip.loadAsync(bytes);
   const files = Object.values(zip.files).filter((f) => !f.dir && /\.obj$/i.test(f.name));
   if (files.length !== 1) throw Error('压缩包没有唯一整板 OBJ');
-  const chunks = [];
-  let size = 0;
-  for await (const b of new Readable().wrap(files[0].nodeStream())) {
-    size += b.length;
-    if (size > 24 * 1024 ** 2) throw Error('展开后 OBJ 超过 24 MB');
-    chunks.push(b);
-  }
-  return objMesh(Buffer.concat(chunks));
+  const mtls = Object.values(zip.files).filter(f=>!f.dir && /\.mtl$/i.test(f.name));
+  const palette = mtls.length===1 ? readDiffuse((await inflate(mtls[0],2*1024**2)).toString('utf8')) : new Map();
+  return coloredObj(await inflate(files[0],24*1024**2),palette);
 }
 export function native3d({ newProjectDir, newPcbMember, expectedSha256 }, dir, client) {
   return serializedRepair(async () => {
@@ -74,14 +80,14 @@ export function native3d({ newProjectDir, newPcbMember, expectedSha256 }, dir, c
       const bytes = Buffer.from(result.data, 'base64');
       if (!bytes.length || bytes.length > 24 * 1024 ** 2 || bytes.length !== result.size)
         throw Error('原生导出不完整');
-      let mesh;
+      let decoded;
       try {
-        mesh = await decode(bytes);
+        decoded = await decodeNative(bytes);
       } catch (e) {
         throw Error('原生导出 ' + bytes.length + ' 字节，' + e.message);
       }
       if (hash(await readFile(copy.pcbPath)) !== expectedSha256) throw Error('导出期间副本已变化');
-      const report = { mesh, bytes: bytes.length, sha256: expectedSha256, cached: false };
+      const report = { ...decoded, bytes: bytes.length, sha256: expectedSha256, cached: false };
       if (cache.size >= 2) cache.delete(cache.keys().next().value);
       cache.set(expectedSha256, report);
       return report;

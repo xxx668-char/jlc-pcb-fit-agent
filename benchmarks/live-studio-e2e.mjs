@@ -139,6 +139,14 @@ test(
     await panel.waitForSelector('.measurement');
     await panel.screenshot({ path: path.join(out, 'panel-live.png'), fullPage: true });
     console.log('Live panel read', latest.document.uuid, answer.selection);
+    const reviewResponse = panel.waitForResponse(url+'/api/run-agent');
+    await panel.click('#reviewLayout');
+    const checked = await result(reviewResponse);
+    assert.equal(checked.layoutReview.sourceSha256,answer.ledger.inputs.candidateSha256);
+    assert.equal(checked.repairId,null);
+    assert.equal(checked.modelInfo.provider,'mock');
+    await panel.locator('.layout-review').waitFor();
+    assert.deepEqual((await context()).selectedIds,selected.selectedIds);
     assert.deepEqual(errors, []);
   }
 );

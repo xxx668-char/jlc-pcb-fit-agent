@@ -126,13 +126,13 @@ export function createRepairStore(root, limit = 20) {
       await verify(meta, zip);
       return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     },
-    async open(id, client, {headless=false}={}) {
+    async open(id, client, {keepForLink=false}={}) {
       const meta = await metadata(id);
       const file = await verify(meta);
       active.add(id);
-      let opened;
+      let opened, transferred = false;
       try {
-        opened = await client.openProject(file, { headless, fallbackToVisible:false });
+        opened = await client.openProject(file, { headless:true, fallbackToVisible:false });
         const { sessionId, pcbs } = opened;
         // Older single-board deliveries predate the stored PCB UUID.
         const pcb = meta.pcbUuid ? pcbs.find(p => p.uuid === meta.pcbUuid) : pcbs.length === 1 && pcbs[0];
@@ -143,11 +143,16 @@ export function createRepairStore(root, limit = 20) {
           return !!tab && await editor.waitForDocumentReady(tab, 15000);
         `, { args: { uuid: pcb.uuid } });
         if (ready !== true) throw new Error('嘉立创未能加载修复的 PCB 图页');
-        return { ok: true, sessionId, pcbUuid: pcb.uuid, name: pcb.name ?? pcb.title };
-      } catch (error) {
-        active.delete(id);
-        if (opened) await client.closeSession(opened.sessionId);
-        throw error;
+        const result = {ok:true, pcbUuid:pcb.uuid, name:pcb.name ?? pcb.title};
+        // Only a caller managing an isolated native-link test can take over the lease.
+        if (!keepForLink) return {...result, closed:true};
+        transferred = true;
+        return {...result, sessionId};
+      } finally {
+        if (!transferred) {
+          if (opened) await client.closeSession(opened.sessionId);
+          active.delete(id);
+        }
       }
     },
   };

@@ -7,10 +7,14 @@ import {lookup,catalog,categories,diagnoseDetailed} from '../../fit-agent/src/di
 import {productionZip} from './production.js';
 import {quoteFromLcsc,reviewBoard} from '../../fit-agent/src/ecosystem/production.js';
 import { lookupModel } from './model-library.js';
+import { readLinkedSchematic } from '../../eda-bridge/src/schematic-export.js';
 import { native3d } from './native-3d.js';
 import {stepMesh} from './step.js';
 import {planCopper} from '../../core-geometry/src/route-plans.js';
 import {pendingEdits} from './electrical.js';
+import { createHash } from 'node:crypto';
+import { prepareJointReview,consultReviewers } from '../../fit-agent/src/joint-review.js';
+import { layoutProfile } from '../../core-geometry/src/layout-review.js';
 import {createProposalStore, parseBatchIntent, proposalMessage, readOnlyTask} from './proposals.js';
 import {issueBatch, runProposal} from './proposal-run.js';
 import path from 'node:path';
@@ -50,8 +54,8 @@ const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const publicDir = path.resolve(__dirname, '..', 'public');
 const benchmarksDir = path.join(repoRoot, 'benchmarks');
 
-function modelClient({ provider, model, baseUrl, apiKey }) {
-  return createLlmClient({ provider, model: model || undefined, baseUrl: baseUrl || undefined, apiKey: apiKey || undefined });
+function modelClient({ provider, model, baseUrl, apiKey },cwd) {
+  return createLlmClient({ provider, cwd, model: model || undefined, baseUrl: baseUrl || undefined, apiKey: apiKey || undefined });
 }
 
 const MIME = {
@@ -383,7 +387,7 @@ function repairAnswer(repair, fit) {
   return notes.join('');
 }
 
-function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1', edit, readOnly = false, batch = null) {
+function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1', edit, readOnly = false, batch = null, review = null) {
   let turn = 0;
   let analyzed = null;
   let inspected = null;
@@ -435,6 +439,14 @@ function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v
         if (name === 'build_eco_checklist') ecoBuilt = true;
       }
 
+      if (review) {
+        if (turn === 1) return makeToolCall('review_pcb_layout',review);
+        const report = JSON.parse(messages.findLast(m => m.role === 'tool').content);
+        if (!report.counts) return mockAnswer('未完成审板，请核对工程和参数。');
+        return mockAnswer(report.total
+          ? '共筛查 '+report.total+' 项，'+report.counts.review+' 项超出偏好，'+report.counts.unknown+' 项需补充证据。'
+          : '当前图页没有匹配的检查项。请确认位号和网络名称，或添加自定义电源网。');
+      }
       if (batch) {
         if (!analyzed && tools.some(t => t.function.name === 'analyze_enclosure_fit')) return makeToolCall('analyze_enclosure_fit');
         if (!inspected) return makeToolCall('batch_inspect_pcb');
@@ -1196,7 +1208,7 @@ export function createDashboardServer({
   }
   const electrical = pendingEdits();
   const proposals = createProposalStore();
-  const quietSessions = quietDelivery ? new Set() : null;
+  const quietSessions = quietDelivery ? new Map() : null;
   // A window can disappear while a repair is still verifying or rolling back.
   // Track the handler itself, since its HTTP socket may already be closed.
   const pending = new Set();
@@ -1205,7 +1217,15 @@ export function createDashboardServer({
     pending.add(job);
     try { await job; } finally { pending.delete(job); }
   });
-  server.waitForIdle = () => Promise.allSettled(pending);
+  server.waitForIdle = async () => {
+    await Promise.allSettled(pending);
+    if (quietSessions && !server.listening) {
+      for (const [id, client] of quietSessions) {
+        await client.closeSession(id);
+        quietSessions.delete(id);
+      }
+    }
+  };
   return server;
 
   async function serve(req, res) {
@@ -1305,8 +1325,9 @@ export function createDashboardServer({
           return res.end(zip);
         }
         if (operation === 'open-in-eda' && req.method === 'POST') {
-          const opened=await repairs.open(id,openClient(),{headless:quietDelivery});
-          if(quietDelivery)quietSessions.add(String(opened.sessionId));
+          const client = openClient();
+          const opened=await repairs.open(id,client,{keepForLink:quietDelivery});
+          if(quietDelivery)quietSessions.set(String(opened.sessionId), client);
           return sendJson(res,200,opened);
         }
         return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
@@ -1351,9 +1372,12 @@ export function createDashboardServer({
         const dir=await tempRun('native-3d-');
         try{
           const item=await native3d(body,dir,createEdaCliClient({tempDir:dir,isolatedProjectRoot:dir}));
+          const withColors = url.searchParams.get('colors')==='1' && item.colors;
           res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store',
-            'X-PCB-SHA256':item.sha256,'X-Export-Bytes':item.bytes,'X-Cache':item.cached?'hit':'miss'});
-          return res.end(item.mesh);
+            'X-PCB-SHA256':item.sha256,'X-Export-Bytes':item.bytes,'X-Cache':item.cached?'hit':'miss',
+            'X-Mesh-Bytes':item.mesh.length,'X-Materials':withColors ? item.materials : 0});
+          if (withColors) res.write(item.mesh);
+          return res.end(withColors || item.mesh);
         }catch(e){return sendJson(res,422,{ok:false,error:e.message});}
         finally{await rm(dir,{recursive:true,force:true,maxRetries:4});}
       }
@@ -1400,7 +1424,7 @@ export function createDashboardServer({
       }
 
       if (req.method === 'POST' && url.pathname === '/api/run-agent') {
-        const body = await readRequestBody(req);
+        const body = await readRequestBody(req,4*1024*1024);
         if (body.binding) {
           const active = await bind(body.binding);
           if (body.expectedSha256 && active.expectedSha256!==body.expectedSha256) {
@@ -1410,19 +1434,47 @@ export function createDashboardServer({
             throw staleError('选区与当前图页不一致');
           Object.assign(body, active, { binding: active, scenarioId: null });
         }
+        if (body.gesture && (Object.hasOwn(body,'layoutProfile') || Object.hasOwn(body,'reviewPower')))
+          return sendJson(res,400,{ok:false,error:'审板和画布修改需要分开执行'});
         if (body.gesture) {
           if (!body.expectedSha256 || !body.stlPath || !body.expectedCaseSha256 || body.readOnly) {
             return sendJson(res, 409, { ok: false, error: '请先检查当前工程与外壳，再确认修改' });
           }
           Object.assign(body, { task: gestureRequest(body.gesture).task, provider: 'mock', runLiveDrc: true });
         }
+        const localReview = Object.hasOwn(body,'layoutProfile');
+        const localPower = Object.hasOwn(body,'reviewPower');
+        let review, powerIntent, engineering;
+        if (Object.hasOwn(body,'engineering')) {
+          if (!localReview) return sendJson(res,400,{ok:false,error:'联合审查仅支持本地只读审板'});
+          try { engineering = prepareJointReview(body.engineering); }
+          catch (e) { return sendJson(res,400,{ok:false,error:e.message}); }
+        }
+        if (localReview || localPower) {
+          if ((localReview && localPower) || (localPower && !/^[0-9a-f]{64}$/.test(body.expectedSha256)))
+            return sendJson(res,400,{ok:false,error:'请重新审板后单独发起预检'});
+          try {
+            if (localReview) review = layoutProfile(body.layoutProfile);
+            else {
+              const power = body.reviewPower;
+              if (!power || Object.keys(power).sort().join(',') !== 'netName,targetTrackWidthMm' ||
+                  typeof power.netName !== 'string' || !Number.isFinite(power.targetTrackWidthMm)) throw Error('请核对目标网络与线宽');
+              layoutProfile({powerNets:[power.netName],powerWidthMm:power.targetTrackWidthMm});
+              powerIntent = {netName:power.netName,targetTrackWidthMm:power.targetTrackWidthMm,includeDfm:false,primitiveIds:[]};
+            }
+          } catch (error) { return sendJson(res,400,{ok:false,error:error.message}); }
+          Object.assign(body,{task:localReview?'只读电赛审板':'电源网单项预检',provider:'mock',model:'local-review',
+            readOnly:true,runLiveDrc:false,allowSketch:false});
+        }
         const edit = body.gesture ? gestureRequest(body.gesture) : explicitEdit(body.task ?? '');
         const special=['pair','fill'].includes(body.copperMode)&&body.allowSketch&&!body.gesture;
         const mechanical = /定位孔|安装孔|移孔|内缩|裁切|调整板框/.test(body.task);
         const explicitBatch = /生成.*方案|槽孔|加粗|线宽|制造错误|修改方案|修复方案|改板方案|dfm/i.test(body.task);
-        const batch = !edit && !special && (!mechanical || explicitBatch) ? parseBatchIntent(body.task) : null;
-        const allowSketch = special || !batch && !body.gesture && !!body.allowSketch && (/布局|布线|走线|连线|草图|摆放|layout|routing/i.test(body.task)||!!componentRequest(body.task??'',[]));
-        const readOnly = !!body.readOnly || allowSketch || !!batch || readOnlyTask(body.task);
+        if (!edit && !special && !localPower && /电赛审板|去耦|晶振|接口保护|静电保护|ESD\b|电源线宽/i.test(body.task)
+            && !/加粗|改宽|生成.*方案|修改|移到|移动|改板|修复/.test(body.task)) review ??= layoutProfile();
+        const batch = powerIntent ?? (!review && !edit && !special && (!mechanical || explicitBatch) ? parseBatchIntent(body.task) : null);
+        const allowSketch = special || !review && !batch && !body.gesture && !!body.allowSketch && (/布局|布线|走线|连线|草图|摆放|layout|routing/i.test(body.task)||!!componentRequest(body.task??'',[]));
+        const readOnly = !!review || !!body.readOnly || allowSketch || !!batch || readOnlyTask(body.task);
         const {
           task,
           oldPath,
@@ -1473,8 +1525,8 @@ export function createDashboardServer({
           }
           const llmClient =
             provider === 'mock'
-              ? createAdaptivePolicyMockClient(body.gesture ? 'canvas' : model || 'deterministic-policy-mock-v1', edit, readOnly, batch)
-              : modelClient({ provider, model, baseUrl, apiKey });
+              ? createAdaptivePolicyMockClient(body.gesture ? 'canvas' : model || 'deterministic-policy-mock-v1', edit, readOnly, batch, review)
+              : modelClient({ provider, model, baseUrl, apiKey },runWorkDir);
 
           const edaClient = !stlPath ? undefined : runLiveDrc || edit || provider !== 'mock'
             ? createEdaCliClient({ tempDir: runWorkDir, isolatedProjectRoot: runWorkDir }) : await scenarioFormatClient(runWorkDir);
@@ -1487,8 +1539,23 @@ export function createDashboardServer({
             if (!res.headersSent) res.writeHead(200, { ...CORS_HEADERS, 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
             res.write(JSON.stringify({ progress }) + '\n');
           } : undefined;
+          let linked;
+          if (engineering?.native) {
+            onProgress?.({step:0,tool:'schematic',status:'running'});
+            const client = createEdaCliClient({tempDir:runWorkDir,isolatedProjectRoot:runWorkDir});
+            try {
+              linked = await readLinkedSchematic({newProjectDir,newPcbMember,expectedSha256:body.expectedSha256},
+                runWorkDir,client,controller.signal);
+              engineering = {...prepareJointReview({netlist:linked.netlist,reviewers:engineering.reviewers}),
+                power:engineering.power,linked:{pages:linked.pages,version:linked.version}};
+              body.expectedSha256 = linked.pcbSha256;
+              onProgress?.({step:0,tool:'schematic',status:'pass',summary:'已读取对应原理图'});
+            } finally { await client.closeOwnedSessions(); }
+          }
           const run = await runFitAgent({
             selectedIds: body.selectedIds, expectedSha256: body.expectedSha256, expectedCaseSha256: body.expectedCaseSha256,
+            engineering,
+            prior: !localReview && !localPower && provider !== 'mock' ? body.prior : undefined,
             binding: body.binding, verifyBinding: body.binding ? () => bind(body.binding) : undefined, onProgress, readOnly, allowSketch,
             signal: controller.signal,
             task: task || (stlPath ? '请核验新版 PCB 与既有外壳 STL 的装配余量、安装孔与焊盘锁网，并在安全边界内闭环修复或输出人工 ECO。' : '请介绍当前 PCB。'),
@@ -1507,6 +1574,14 @@ export function createDashboardServer({
           if (run.modelError && !run.repairResult && !run.latestAnalysis) {
             return sendJson(res, run.modelErrorStatus || 502, { ok: false, error: run.modelError, code: run.modelErrorCode, guidance: run.guidance, finalStatus: run.finalStatus });
           }
+          if (engineering && engineering.reviewers !== 'off' && run.layoutReview && run.sourceUnchanged) {
+            run.layoutReview.consultation = await consultReviewers(run.layoutReview,engineering.reviewers,
+              {signal:controller.signal,onProgress,cwd:runWorkDir});
+            const current = await readCandidateEpcb2Text(newProjectDir,run.ledger.inputs.newPcbMember);
+            if (createHash('sha256').update(current).digest('hex') !== run.layoutReview.sourceSha256)
+              throw staleError('复核期间 PCB 已更改，请重新审板');
+          }
+          if (linked) await linked.verify();
           const beforeAnalysis = run.repairResult?.beforeAnalyze ?? run.latestAnalysis ?? null;
           const afterAnalysis = run.repairResult?.afterAnalyze ?? null;
           const htmlReport = run.latestAnalysis?.result ? offlineHtml(run.latestAnalysis.result) : null;
@@ -1528,7 +1603,7 @@ export function createDashboardServer({
             ? await issueBatch(proposals,run,body,{
               oldPath,newProjectDir:path.resolve(newProjectDir),newPcbMember:run.ledger.inputs.newPcbMember,
               stlPath,rulesPath:effectiveRulesPath,rulesJson:customRules,
-            },importedProject,newProjectDir === project ? null : project) : null;
+            },importedProject,newProjectDir === project ? null : project,powerIntent) : null;
           const selectedMode=special?body.copperMode:null;
           const plans=allowSketch&&newProjectDir===project&&(run.sketch||special)
             ?planCopper(await readCandidateEpcb2Text(newProjectDir,run.ledger.inputs.newPcbMember),{
@@ -1551,6 +1626,7 @@ export function createDashboardServer({
               special?(plans?.reason||'已用所选焊盘计算候选方案，请确认网络和尺寸。'):run.assistantMessage,
             modelError: run.modelError, modelErrorCode: run.modelErrorCode,
             boardInspection: run.boardInspection,
+            layoutReview: run.layoutReview,
             dfm: run.dfm ?? null, diagnosis: run.diagnosis ?? null,
             focusTarget: run.focusTarget,
             sourceUnchanged: run.sourceUnchanged,

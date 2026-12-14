@@ -1,3 +1,4 @@
+import { jointEvidence } from './joint-review.js';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,8 @@ import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle
 import { createConstraintLedger } from './ledger.js';
 
 import { reviewBoard } from './ecosystem/production.js';
+import { reviewPcbLayout } from '../../core-geometry/src/layout-review.js';
+import { extractPcbScene } from '../../core-geometry/src/pcb-scene.js';
 import { planDfmFixes } from '../../core-geometry/src/dfm-repair.js';
 import { checkBinding, recovery, staleError, staleResult } from './binding.js';
 import { checkJlcDfm, calcTraceAmpacity, calcViaAmpacity, calcTransmissionLineLimit, calcSkinDepth } from '../../core-geometry/src/jlc-dfm.js';
@@ -21,6 +24,11 @@ const copper = { type:'string', enum:['1oz','2oz'] };
 const positive = { type:'number', exclusiveMinimum:0 };
 const profileFields = { copper, smt:{ type:'string', enum:['economic','standard'] } };
 const toolDefinitions = {
+  review_pcb_layout: {
+    description:'电赛审板。只读筛查供电脚与共地去耦电容、晶振、接口保护的距离及电源线宽。单位 mm。仅传用户指定的阈值和额外电源网。',
+    properties:{decouplingMm:positive, crystalMm:positive, esdMm:positive, powerWidthMm:positive,
+      powerNets:{type:'array',maxItems:32,items:{type:'string'}}},
+  },
   propose_pcb_fixes: {
     description:'只读预检槽孔、过孔和走线改板方案，返回可勾选项。仅提出建议，必须由用户另行确认。',
     properties:{netName:{type:'string'},targetTrackWidthMm:positive,includeDfm:{type:'boolean'}},
@@ -106,7 +114,7 @@ function checkArgs(name, args) {
     throw new TypeError('请核对网络、目标线宽和制造预检参数');
   }
   const extra = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
-  if ((extra.length && ['batch_inspect_pcb','diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
+  if ((extra.length && ['review_pcb_layout','batch_inspect_pcb','diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
     throw new Error('Unsupported arguments for ' + name);
   }
   if (name === 'gated_repair_hole' && (typeof args.holeId !== 'string' || !args.holeId.trim())) {
@@ -115,7 +123,7 @@ function checkArgs(name, args) {
   return Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(properties, key)));
 }
 
-const readOnlyTools = new Set(['propose_pcb_fixes', 'batch_inspect_pcb', 'diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
+const readOnlyTools = new Set(['review_pcb_layout','propose_pcb_fixes', 'batch_inspect_pcb', 'diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
 const edgeNames = { left: /左|left/i, right: /右|right/i, top: /上边|上侧|顶|上沿|上方|top/i, bottom: /下边|下侧|底|下沿|下方|bottom/i };
 const readOnlyRequest = /只读|只(?:看|查|扫描|检查|分析|定位)|(?:不要|禁止|勿|别|不允许|无需|不)(?:进行)?(?:修改|改板|移动|修补|修复|内缩|写入)|do not (?:edit|modify|change)|read.only/i;
 const hasExplicitTarget = (text) => (/(缩|裁|切|收|trim|inset)/i.test(text) && /\d\s*(mm|毫米)/i.test(text))
@@ -203,7 +211,7 @@ export function createFitToolRegistry(context) {
     const cached = !!state.inputSnapshot;
     const inputs = await getInputs();
     if (cached && !boardOnly && !inputs.errors.length &&
-        ['analyze_enclosure_fit','propose_pcb_fixes','batch_inspect_pcb','diagnose_pcb_issues','beforeWrite'].includes(name) &&
+        ['analyze_enclosure_fit','review_pcb_layout','propose_pcb_fixes','batch_inspect_pcb','diagnose_pcb_issues','beforeWrite'].includes(name) &&
         !(await inspectEvidence(paths, inputs)).sourceUnchanged)
       throw staleError('分析后输入文件已变化');
     if ((context.expectedSha256 && context.expectedSha256 !== inputs.hashes.candidateSha256) ||
@@ -396,7 +404,7 @@ export function createFitToolRegistry(context) {
       state.latestAnalysis = transaction.afterAnalyze;
       state.holeTargets = [];
       state.scan = null;
-      state.board = state.focusTarget = null;
+      state.layoutReview = state.board = state.focusTarget = null;
       state.dfm = state.diagnosis = state.batchProposalPlan = null;
     }
     if (state.ecoBuilt) {
@@ -467,6 +475,14 @@ export function createFitToolRegistry(context) {
   }
 
   const handlers = {
+    async review_pcb_layout(args) {
+      const {text,inventory,actualHash} = await readPcb();
+      bindBoard(text,inventory);
+      const scene = extractPcbScene(text,{full:true,manufacturing:true});
+      const review = reviewPcbLayout(scene,args);
+      state.layoutReview = {status:'reviewed',sourceSha256:actualHash,...review,...jointEvidence(scene,context.engineering)};
+      return state.layoutReview;
+    },
     async propose_pcb_fixes(args) {
       const {text,actualHash} = await readPcb();
       const params = {...args, primitiveIds:args.netName ? [] : expected.selectedIds ?? []};

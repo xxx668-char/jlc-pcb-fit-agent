@@ -12,7 +12,7 @@
       <div class="ext-brand">
         <span class="ext-logo">AI</span>
         <div>
-          <div class="ext-title">AI 改板助手 <span class="ver-tag">v1.4</span></div>
+          <div class="ext-title">AI 改板助手 <span class="ver-tag">v1.5</span></div>
           <div class="ext-sub">嘉立创 EDA 专业版</div>
         </div>
       </div>
@@ -21,7 +21,7 @@
         <button class="mode-btn" data-mode="offline" data-testid="mode-offline" type="button">本地检查与孔位设置</button>
       </div>
       <div class="ext-actions">
-        <button id="btnModelSettings" class="btn btn-ghost">⚙️ 模型设置（DeepSeek / 中转站）</button>
+        <button id="btnModelSettings" class="btn btn-ghost">模型设置</button>
         <button id="btnRunDrc" class="btn btn-ghost" title="检查当前 PCB 的走线和间距">嘉立创 DRC 检查</button>
         <button id="btnHighlight" class="btn btn-accent" disabled title="在当前 PCB 画布生成全部无损红色高亮并缩放定位">画布高亮定位</button>
         <button id="btnClearMarkers" class="btn btn-ghost" title="移除画布上的全部指示标记">清标记</button>
@@ -68,10 +68,12 @@
             </div>
             </details>
             <div class="ask-row"><button id="askSelection" class="mini-btn">解释选区</button>
+            <button id="reviewLayout" type="button" class="mini-btn" title="使用默认筛查偏好，本地只读，免 Key">电赛审板</button>
             <button id="routePins" class="mini-btn">AI 布线</button>
             <button id="movePart" class="mini-btn">移动器件</button>
             <button id="pinHole" class="mini-btn">移动选中孔</button></div>
-            <textarea id="copilotTask" data-testid="copilotTask" class="copilot-textarea" aria-label="给助手发消息" rows="3" placeholder="输入指令，Enter 发送，Shift + Enter 换行">只读分析当前 PCB 和选中图元。</textarea>
+            <details id="engOptions"></details>
+            <textarea id="copilotTask" data-testid="copilotTask" class="copilot-textarea" aria-label="给助手发消息" rows="3" placeholder="输入指令，Enter 发送，Shift + Enter 换行"></textarea>
             <label class="check-box"><input id="copilotDrc" type="checkbox" checked />自动修复时检查 DRC</label>
             <button id="btnRunCopilotAgent" data-testid="btnRunCopilotAgent" class="btn btn-primary full-btn" type="button">发送 ↵</button>
             <button id="btnStopAgent" class="btn btn-ghost full-btn hidden" type="button">停止生成</button>

@@ -43,7 +43,33 @@ async function smokeTest() {
           frozen: Object.isFrozen(bridge)
         };
       })()`));
-      if (result.ready === 'true' || pageErrors.length) return;
+      if (pageErrors.length) return;
+      if (result.ready === 'true') {
+        // Exercise the packaged assets and benchmark through the same UI as a user.
+        result.composer = await contents.executeJavaScript(`(async () => {
+          const box = document.querySelector('#agentTask');
+          box.value = '你能做什么';
+          box.dispatchEvent(new Event('input'));
+          document.querySelector('#btnRunAgent').click();
+          await new Promise(done => setTimeout(done, 50));
+          return {cleared:box.value === '', replied:!!document.querySelector('.assistant-help'),
+            label:document.querySelector('#btnModelSettings').textContent.trim()};
+        })()`);
+        result.layout = await contents.executeJavaScript(`(async () => {
+          document.querySelector('#layoutOpen').click();
+          document.querySelector('#engPower').click();
+          document.querySelector('#layoutForm button[value="example"]').click();
+          const wait = () => new Promise(done => setTimeout(done,75));
+          while (!document.querySelector('.layout-review,.assistant-error')) await wait();
+          const review = document.querySelector('.layout-review');
+          const button = [...review.querySelectorAll('.layout-location')].find(b => b.textContent.includes('U1.6'));
+          button.click();
+          return {checks:document.querySelectorAll('.layout-item').length,
+            power:review.querySelector('.eng-power')?.textContent.includes('120.757 mV'),
+            focused:document.querySelectorAll('#layoutFocus circle').length};
+        })()`);
+        return;
+      }
       await delay(100);
     }
   }
@@ -58,7 +84,8 @@ async function smokeTest() {
     clearTimeout(timer);
   }
   result.ok = result.ready === 'true' && result.isDesktop === true && result.appVersion === pkg.version &&
-    result.sandboxed && result.frozen && isAllowedPage(result.url, backend.origin) && !pageErrors.length;
+    result.composer?.cleared && result.composer.replied && result.composer.label === '模型设置' &&
+    result.layout?.checks === 8 && result.layout.focused === 2 && result.layout.power && result.sandboxed && result.frozen && isAllowedPage(result.url, backend.origin) && !pageErrors.length;
   return result;
 }
 
@@ -85,7 +112,14 @@ async function start() {
   });
   attachWindowSecurity(win, backend.origin);
   registerDesktopIpc(win, backend.origin, { ipcMain, dialog, shell, app });
-  if (smoke) return smokeTest();
+  if (smoke) {
+    const result = await smokeTest();
+    if (result.ok && process.argv.includes('--native-link')) {
+      const {verifyInstalledPanel} = await import('../benchmarks/installed-link.mjs');
+      result.link = await verifyInstalledPanel(backend, pkg.version);
+    }
+    return result;
+  }
   win.once('ready-to-show', () => win.show());
   await win.loadURL(backend.url);
 }

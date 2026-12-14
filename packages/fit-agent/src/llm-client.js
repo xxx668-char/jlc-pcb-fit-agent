@@ -1,3 +1,4 @@
+import { readChatStream } from './chat-stream.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { createCliLlmClient, detectCliBinary } from './cli-llm-client.js';
@@ -23,7 +24,10 @@ export const PROVIDERS = Object.freeze(Object.fromEntries([
   [name, Object.freeze({ baseUrl, apiKeyEnv, defaultModel, requiresApiKey, transport, authMode })])));
 
 function normalizeResponse(raw, meta, makeId) {
-  const message = raw?.choices?.[0]?.message;
+  const choice=raw?.choices?.[0];
+  if (choice?.finish_reason && !['tool_calls','stop'].includes(choice.finish_reason))
+    throw new LlmClientError('INVALID_RESPONSE','回答未完整结束，本轮不执行工具');
+  const message = choice?.message;
   if (!message || typeof message !== 'object' || Array.isArray(message)) {
     throw new LlmClientError('INVALID_RESPONSE', 'Chat response has no assistant message');
   }
@@ -96,7 +100,7 @@ export function createLlmClient(options = {}) {
     return new LlmClientError(code, provider+' HTTP '+status+(message ? ' · '+message : ''), status >= 400 ? status : 502);
   }
 
-  async function send(url, body, signal, idempotent = true) {
+  async function send(url, body, signal, idempotent = true, onDelta) {
     const deadline = new AbortController();
     const combined = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
     const timer = setTimeout(() => deadline.abort(),timeoutMs);
@@ -116,6 +120,9 @@ export function createLlmClient(options = {}) {
         let response;
         try { response = await fetchImpl(url, options); }
         catch { throw new LlmClientError('NETWORK_ERROR','Could not reach the '+provider+' endpoint'); }
+        if (response.ok && onDelta && /text\/event-stream/i.test(response.headers?.get?.('content-type'))) {
+          return readChatStream(response.body,onDelta,upstreamError,combined);
+        }
         let raw;
         try { raw = await response.json(); }
         catch {
@@ -139,9 +146,10 @@ export function createLlmClient(options = {}) {
     }
   }
 
-  async function chat({ messages, tools, signal, idempotent = !tools?.length }) {
+  async function chat({ messages, tools, signal, onDelta, idempotent = !tools?.length }) {
     // Retry only explicit transient HTTP rejections, never tool execution or ambiguous transport failures.
-    const raw = await send(endpoint, { model:meta.model, messages, ...(tools?.length ? {tools} : {}) }, signal, idempotent);
+    const raw = await send(endpoint, { model:meta.model, messages, ...(tools?.length ? {tools} : {}),
+      ...(onDelta ? {stream:true} : {}) }, signal, idempotent,onDelta);
     const result = normalizeResponse(raw,meta,() => 'call_'+randomUUID());
     validateToolCalls(result.toolCalls, tools);
     return result;

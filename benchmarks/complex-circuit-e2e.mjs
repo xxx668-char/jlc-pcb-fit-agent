@@ -339,6 +339,7 @@ test('live Pro · isolated native format, DRC, readback and OBJ', { timeout: 600
     );
     const report = {
       bytes: obj.bytes,
+      materials: obj.materials, colorBytes: obj.colors?.length ?? 0,
       triangles: obj.mesh.length / 36,
       pcb: obj.sha256,
       meshSha256: hash(obj.mesh),

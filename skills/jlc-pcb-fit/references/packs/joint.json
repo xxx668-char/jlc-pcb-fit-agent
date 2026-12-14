@@ -1,0 +1,35 @@
+[
+  {
+    "id": "SCHEMATIC_COMPARE",
+    "category": "electrical",
+    "severity": "warning",
+    "pattern": "同一引脚|原理图网表|联合审查|网络合并|网络拆分|Protel2",
+    "title": "原理图与 PCB 网络需要核对",
+    "rootCause": "位号、引脚号和网络名必须对应。USB 屏蔽脚可能同号同网，复用同号却跨网时不能自动选边。",
+    "advice": "确认保存的是同一版本。多板或多原理图工程请显式导入对应的 UTF-8 网表，检查差异行标出的焊盘。",
+    "check": "核对网表与 PCB 哈希。仅同号同网的重复引脚计一次。网络名不一致时另查实际铜连通。",
+    "source": "packages/core-geometry/src/schematic-review.js"
+  },
+  {
+    "id": "DC_RAIL",
+    "category": "electrical",
+    "severity": "info",
+    "pattern": "压降|路径有分支|中心线连接|供电估算|电源完整性",
+    "title": "直流压降只能按明确的导体估算",
+    "rootCause": "跨层、并联支路、过孔和铜区会改变电流分配。",
+    "advice": "检查网络名大小写、负载电流、铜厚和温度。排查最高压降段，复核供电与回流。",
+    "check": "确认两端引脚同网且中心线连续。改宽前查看限距，改后复核 DRC 和压降。",
+    "source": "packages/core-geometry/src/power-review.js"
+  },
+  {
+    "id": "CHAT_STREAM",
+    "category": "llm",
+    "severity": "info",
+    "pattern": "流式|模型流|回答未完整|流不完整",
+    "title": "模型流中断或仅返回整段",
+    "rootCause": "部分服务只返回 JSON，另有服务会将工具参数拆成多帧。",
+    "advice": "先只读询问一个引脚。核对中转站的流式协议和工具调用结束原因，确认最终结果后再继续。",
+    "check": "未收到完整工具参数或请求被截断时不能执行该次工具。账号 CLI 使用工具进度与最终回复。",
+    "source": "packages/fit-agent/src/chat-stream.js"
+  }
+]

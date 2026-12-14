@@ -30,6 +30,10 @@ test('UI distinguishes no new violations from a clean PCB and from skipped DRC',
   gates.drc = { passed: true, afterTotal: 0 };
   gates.format.afterSummary.error = 0;
   assert.equal(verdict(data)[0], 'pass');
+  gates.geometry = {passed:true,scope:'pcb-only'};
+  assert.match(verdict(data)[2],/未验收外壳/);
+  assert.equal(verdict({...data,afterAnalysis:{result:{status:'fail'}}})[0],'warn');
+  assert.equal(verdict({batchProposal:{items:[{safe:false}]}})[1],'暂无可执行项');
 });
 
 async function listen(t, server) {
@@ -571,7 +575,7 @@ test('reopening a repair targets the verified PCB and closes a session that fail
   const client = {
     async openProject(file, options) {
       assert.equal(path.dirname(file), data.repair.copyDir);
-      assert.equal(options.headless, false);
+      assert.deepEqual(options, {headless:true, fallbackToVisible:false});
       return { sessionId: 'mine', pcbs: [{ uuid: 'wrong' }, { uuid: expected }] };
     },
     async invoke(id, code, { args }) {
@@ -583,6 +587,10 @@ test('reopening a repair targets the verified PCB and closes a session that fail
   };
   await assert.rejects(store.open(data.repairId, client), /PCB 图页/);
   assert.deepEqual(events, [['mine', expected], ['close', 'mine']]);
+  const verified = await store.open(data.repairId, {...client,invoke:async () => true});
+  assert.equal(verified.closed,true);
+  assert.equal(verified.sessionId,undefined);
+  assert.deepEqual(events.slice(2), [['close','mine']]);
 });
 
 test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) => {

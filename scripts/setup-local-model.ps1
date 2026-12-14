@@ -1,4 +1,5 @@
 # Windows x64. Only the optional CPU runtime and model are installed under tmp/.
+param([switch]$Large)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dir = Join-Path $root 'tmp\local-model'
@@ -18,6 +19,10 @@ $env:TMP = $dir
 $env:npm_config_cache = Join-Path $root 'tmp\npm-cache'
 $expected = '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'
 $target = Join-Path $dir 'qwen.gguf'
+if ($Large) {
+    $expected = '6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e'
+    $target = Join-Path $dir 'qwen-1.5b.gguf'
+}
 function Get-LocalModelDigest([string] $FilePath) {
     $stream = [IO.File]::OpenRead($FilePath)
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -27,7 +32,8 @@ function Get-LocalModelDigest([string] $FilePath) {
 if (-not (Test-Path -LiteralPath $target)) {
     $staging = Join-Path $dir ('download-' + [Guid]::NewGuid().ToString('N') + '.gguf')
     $url = 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf'
-    curl.exe --fail --location --retry 2 --max-time 900 $url -o $staging
+    if ($Large) { $url = 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf' }
+    curl.exe --proto '=https' --fail --location --retry 2 --max-time 900 $url -o $staging
     if ($LASTEXITCODE -ne 0) { throw 'Model download failed.' }
     if ((Get-LocalModelDigest $staging) -ne $expected) { throw 'Downloaded model hash mismatch.' }
     Move-Item -LiteralPath $staging -Destination $target

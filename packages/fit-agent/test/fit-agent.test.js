@@ -46,7 +46,8 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
   };
   const messages = [{ role: 'user', content: 'inspect' }];
   const tools = createFitToolRegistry(inputs()).listSchemas();
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 15);
+  assert.ok(tools.some(t => t.function.name === 'review_pcb_layout'));
   assert.ok(tools.some(t => t.function.name === 'propose_pcb_fixes'));
   assert.equal(new Set(tools.map((tool) => tool.function.name)).size, tools.length);
   const llm = createLlmClient({

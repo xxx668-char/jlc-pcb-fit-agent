@@ -1,6 +1,6 @@
 {
   "name": "jlc-pcb-fit-agent",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -20,6 +20,9 @@
     "test:complex": "node --test benchmarks/complex-circuit-e2e.mjs",
     "test:ui": "node --test benchmarks/ui-e2e.mjs",
     "test:live-eda": "node benchmarks/live-eda-e2e.mjs",
+    "test:live-schematic": "node --test benchmarks/live-schematic.mjs",
+    "test:live-joint": "node --test benchmarks/live-joint.mjs",
+    "test:live-layout": "node --test benchmarks/live-layout.mjs",
     "test:live-quiet": "node --test benchmarks/live-quiet.mjs",
     "test:live-agent": "node --test benchmarks/live-agent-e2e.mjs",
     "test:live-studio": "npm run ext:build && node --test benchmarks/live-studio-e2e.mjs",
@@ -35,8 +38,11 @@
     "fit:cli": "node packages/core-geometry/src/cli.js",
     "eda:cli": "node packages/eda-bridge/src/cli.js",
     "agent:cli": "node packages/fit-agent/src/cli.js",
+    "eval:layout": "node benchmarks/layout-models.mjs",
     "eval:models": "node benchmarks/eval-suite.mjs",
     "ui:start": "node packages/ui-dashboard/src/server.js",
+    "ext:status": "node scripts/extension-status.mjs",
+    "test:installed-link": "node scripts/desktop-smoke.mjs --native-link",
     "ext:build": "node extension/build.mjs"
   },
   "dependencies": {

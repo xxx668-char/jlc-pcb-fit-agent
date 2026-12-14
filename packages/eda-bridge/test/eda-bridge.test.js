@@ -283,7 +283,8 @@ test('visible cold start retries only the read-only readiness check once, on the
       if (recover && calls.length === 3) return resultFor({ ready: true, project: { uuid: 'p1' }, pcbs: [] });
       return { stdout: JSON.stringify({ ok: false, error: { code: 'REQUEST_TIMEOUT', message: 'Test timeout' } }) };
     } });
-    const opening = client.openProject('test.eprj3', { headless: false });
+    await assert.rejects(client.openProject('test.eprj3', { headless: false }), /禁止/);
+    const opening = client.openProject('test.eprj3', { headless: true, mountTimeoutMs: 0 });
     if (recover) assert.equal((await opening).project.uuid, 'p1');
     else await assert.rejects(opening, { code: 'REQUEST_TIMEOUT' });
     await client.closeOwnedSessions();

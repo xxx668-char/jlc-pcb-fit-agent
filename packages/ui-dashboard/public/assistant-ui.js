@@ -1,3 +1,5 @@
+export { setupEngineering } from './engineering-ui.js';
+import { layoutCard } from './layout-ui.js';
 const $ = (id) => document.getElementById(id);
 function read(key, fallback) {
   try { return JSON.parse(localStorage.getItem('pcb-fit.' + key)) ?? fallback; }
@@ -9,6 +11,10 @@ function write(key, value) {
 }
 
 const activities = {
+  schematic:'从隔离副本读取原理图',
+  'local-qwen':'本机 Qwen 复核',
+  'codex-cli':'Codex 复核',
+  review_pcb_layout: '核对去耦、晶振、接口保护和电源线宽',
   batch_inspect_pcb: '综合巡检',
   diagnose_pcb_issues: '诊断问题与根因',
   calculate_pcb_engineering: '工程参数计算',
@@ -32,32 +38,119 @@ function requestError(data, status) {
   if (Array.isArray(data.guidance)) error.guidance = data.guidance;
   return error;
 }
+// No storage of conversation history or replay of tool calls.
+let conversation;
+export function clearConversation() { conversation = null; }
+export function liveAnswer(parent) {
+  const answer = document.createElement('div');
+  answer.className = 'live-answer';
+  answer.hidden = true;
+  let step;
+  parent.append(answer);
+  return event => {
+    if (event?.phase !== 'delta') return false;
+    if (step !== event.step) {
+      answer.textContent = '';
+      step = event.step;
+    }
+    answer.hidden = false;
+    const follow = answer.scrollHeight-answer.scrollTop-answer.clientHeight < 40;
+    answer.append(document.createTextNode(event.text));
+    if (follow) answer.scrollTop = answer.scrollHeight;
+    return true;
+  };
+}
 async function postJson(url, body, signal, progress) {
+  const chat = url.endsWith('/api/run-agent') && body?.readOnly && body.provider && body.provider !== 'mock';
+  const scope = chat && JSON.stringify([url,body.provider,body.model,body.baseUrl,body.newProjectDir,body.newPcbMember,
+    body.binding?.pcbUuid,body.stlPath,body.expectedCaseSha256]);
+  if (chat && conversation?.scope === scope &&
+      (body.expectedSha256 ?? body.binding?.expectedSha256 ?? conversation.hash) === conversation.hash) {
+    body = {...body, prior:{hash:conversation.hash,turns:conversation.turns}};
+  }
+  function remember(data) {
+    if (url.endsWith('/api/run-agent')) {
+      const hash = data.ledger?.inputs?.candidateSha256;
+      conversation = chat && hash && !signal?.aborted && !data.modelError && data.assistantMessage && !data.repair
+        ? {scope,hash,turns:[...(body.prior?.turns ?? []),
+          {question:body.task.slice(0,500),answer:data.assistantMessage.slice(0,1200)}].slice(-3)} : null;
+    }
+    return data;
+  }
+  if (!progress || !body.readOnly) return request(signal);
+  // A stalled read must not trap the composer. Long-running edit and DRC
+  // transactions retain their own server-side cancellation and rollback rules.
+  const idle = new AbortController();
+  let timer;
+  function touch() {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), 120000);
+  }
+  touch();
+  try {
+    return await request(signal ? AbortSignal.any([signal, idle.signal]) : idle.signal, touch);
+  } catch (err) {
+    if (idle.signal.aborted && !signal?.aborted) throw Error('两分钟没有收到回复。请在模型设置里测试连接，或检查本地服务后重试。');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+  async function request(signal, onChunk) {
+    const data = await fetchAnswer(url, body, signal, progress, onChunk);
+    return remember(data);
+  }
+}
+
+async function fetchAnswer(url, body, signal, progress, onChunk) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(progress && { Accept: 'application/x-ndjson' }) },
     body: JSON.stringify(body), signal });
   if (res.headers.get('Content-Type')?.includes('ndjson')) {
-    let buf = '', finalResult;
-    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
-      const lines = (buf + chunk).split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const event = JSON.parse(line);
-        if (event.result) {
-          if (!event.result.ok) throw requestError(event.result, res.status);
-          finalResult = event.result;
-        }
-        if (event.progress) {
-          const label = activities[event.progress.tool] || '整理证据';
-          const detail = event.progress.status === 'running'
-            ? '…'
-            : ' · ' + (event.progress.summary ? plain(event.progress.summary) : '等待下一步…');
-          progress?.(label + detail, { ...event.progress, label });
-        }
+    let buf = '';
+    const parse = line => {
+      const event = JSON.parse(line);
+      if (event.result) {
+        if (!event.result.ok) throw requestError(event.result, res.status);
+        return event.result;
       }
+      const step = event.progress;
+      if (!step) return;
+      if (step.phase === 'delta') {
+        progress?.('AI 正在回答…', step);
+        return;
+      }
+      const label = activities[step.tool] || '整理证据';
+      const detail = step.status === 'running' ? '…' : ' · ' + (step.summary ? plain(step.summary) : '等待下一步…');
+      progress?.(label + detail, { ...step, label });
+    };
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let grace;
+    try {
+      while (true) {
+        const {value, done} = await reader.read();
+        const lines = (buf + (value ?? '')).split('\n');
+        if (!done) {
+          onChunk?.();
+          buf = lines.pop();
+        }
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const result = parse(line);
+          if (!result) continue;
+          // Let Chromium finish the HTTP body before releasing it. Returning
+          // from for-await here used to cancel a successful response mid-close.
+          if (!done) await Promise.race([
+            reader.closed,
+            new Promise(resolve => { grace = setTimeout(resolve, 300); }),
+          ]);
+          return result;
+        }
+        if (done) throw new Error('分析连接中断，未收到最终检查结果');
+      }
+    } finally {
+      clearTimeout(grace);
+      reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
-    if (finalResult) return finalResult;
-    throw new Error('分析连接中断，未收到最终检查结果');
   }
   const data = await res.json();
   if (!res.ok || !data.ok) throw requestError(data, res.status);
@@ -70,7 +163,7 @@ function setupModels(post, toast) {
   dialog.setAttribute('aria-labelledby', 'modelTitle');
   dialog.innerHTML = `
     <form id="modelForm">
-      <header><h2 id="modelTitle">模型设置（账号免 Key / DeepSeek / 中转站）</h2>
+      <header><h2 id="modelTitle">模型设置</h2>
         <button type="button" class="btn btn-ghost" id="closeSettings" aria-label="关闭">×</button></header>
       <label>模型服务<select id="agentProvider"></select></label>
       <div id="modelFields">
@@ -85,7 +178,8 @@ function setupModels(post, toast) {
         <p id="keyStorageNote">密钥保存在此浏览器的本地存储中，请仅在可信设备使用。清空密钥后保存即可移除。测试连接可能产生少量费用。</p>
       </div>
       <p id="demoNote">免配演示使用内置规则，不发起模型请求。直接试试“右边内缩 0.25 mm”。</p>
-      <p id="localNote" hidden>本机 Qwen 在 4184 端口运行。选中图元后提问，或输入“右边内缩 0.25 mm”。如未启动，请在项目目录运行 npm run model:local。</p>
+      <p id="localNote" hidden>本机 Qwen 使用 4184 端口。默认运行 npm run model:local，已安装 1.5B 时可加 -- --large。启动后拉取模型列表，选择实际运行的型号。</p>
+      <p id="streamNote" hidden></p>
       <output id="modelFeedback" role="status"></output>
       <footer><button type="button" class="btn btn-ghost" id="btnTestConnection">测试连接</button>
         <button type="submit" class="btn btn-primary" id="saveSettings">保存设置</button></footer>
@@ -128,6 +222,10 @@ function setupModels(post, toast) {
     } else {
       $('cliNote').textContent = '';
     }
+    $('streamNote').hidden = demo;
+    $('streamNote').textContent = (cli ? '账号直连会显示工具进度，回答完成后一次显示正文。' :
+      p.id==='local-qwen' ? '本机问答支持流式输出。复杂改板优先用强模型复核。' :
+      '支持流式的服务会边生成边显示。')+' 同板只读追问可引用最近 3 轮，保存设置会清空追问上下文。';
     $('demoNote').hidden = !demo;
     $('localNote').hidden = p.id !== 'local-qwen';
     const previous = saved[p.id] ?? {};
@@ -197,6 +295,7 @@ function setupModels(post, toast) {
   $('modelForm').onsubmit = (event) => {
     event.preventDefault();
     const { provider, ...fields } = current();
+    clearConversation();
     saved = { ...saved, provider, [provider]: provider === 'mock' ? {} : fields };
     label();
     dialog.close();
@@ -211,10 +310,26 @@ function setupModels(post, toast) {
   } };
 }
 
+// Match only standalone help. A sentence containing a design request must still
+// go through the normal selection, read-only and confirmation checks.
+export function localHelpCard(task) {
+  if (!/^(?:你好[，,！! ]*)?(?:你(?:都|还)?(?:能|可以|会)(?:做|帮我做|干)(?:些|点)?(?:什么|啥|嘛)|你有什么功能|你是谁|帮助|你好|help|what can you do)[？?!！。]*$/i.test(task.trim())) return null;
+  const card = document.createElement('article');
+  card.className = 'assistant-result assistant-help';
+  append(card, 'strong', 'AI 改板助手');
+  append(card, 'div', '我可以帮你读板、定位问题、核对原理图和 PCB，也能检查电源走线、外壳和安装孔。\n\n试试「介绍这块板」，或选中一个器件后问「它连了哪些网络？」\n\n需要改板时，可以先发「生成改板方案」。修改只在独立副本中进行，原工程保持不变。', 'answer');
+  return card;
+}
+
 function setupComposer({ input, send, stop, submit, toast, lock = [] }) {
   const draftKey = 'draft.' + input.id;
   input.value = read(draftKey, input.value);
-  input.oninput = () => write(draftKey, input.value);
+  let edits = 0;
+  input.oninput = () => { edits++; write(draftKey, input.value); };
+  function setDraft(text) {
+    input.value = text;
+    write(draftKey, text);
+  }
   let controller, lastEnter = 0;
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -225,9 +340,11 @@ function setupComposer({ input, send, stop, submit, toast, lock = [] }) {
     run();
   });
   stop.onclick = () => controller?.abort();
-  async function run() {
+  async function run(request, command = request?.task) {
     if (controller || send.disabled) return;
-    const task = input.value.trim();
+    const draft = input.value;
+    const revision = edits;
+    const task = command ?? draft.trim();
     if (!task) return toast('请先输入问题或选择常用指令');
     controller = new AbortController();
     const previous = lock.map((el) => el.disabled);
@@ -236,9 +353,12 @@ function setupComposer({ input, send, stop, submit, toast, lock = [] }) {
     send.classList.add('hidden');
     stop.classList.remove('hidden');
     input.setAttribute('aria-busy', 'true');
+    // Menu, canvas and review actions must not consume a hand-written draft.
+    if (command == null) setDraft('');
     try {
-      await submit(task, controller.signal);
+      await submit(task, controller.signal, request);
     } catch (err) {
+      if (command == null && revision === edits && !input.value) setDraft(draft);
       if (!err?.displayed) toast(controller.signal.aborted ? '已停止生成' : err.message);
     } finally {
       controller = null;
@@ -260,8 +380,13 @@ const plain = (text) => String(text ?? '')
   .replaceAll('原子回滚', '恢复修改前的副本').replaceAll('回滚', '恢复原样').replaceAll('涉铜', '铜箔')
   .replaceAll('预检', '修改前检查').replaceAll('PCB_Drc', '嘉立创 DRC');
 function verdict(data) {
-  if (data.batchProposal) return ['neutral', '待确认方案', '请勾选要执行的修改项，确认后只写入隔离副本并执行检查'];
   if (data.sourceUnchanged === false) return ['warn', '文件有变化', '请重新打开工程后复查'];
+  if (data.batchProposal && !data.batchProposal.items?.some(i=>i.safe))
+    return ['warn','暂无可执行项','请核对修改范围和净距，原板未改动。'];
+  if (data.batchProposal) return ['neutral', '待确认方案', '请勾选要执行的修改项，确认后只写入隔离副本并执行检查'];
+  if (data.layoutReview && !data.repair && !data.analysis)
+    return ['neutral','只读审板',data.layoutReview.schematic || data.layoutReview.power
+      ? '联合审查完成，未修改工程或执行 DRC。' : '仅筛查布局，未修改工程或执行 DRC。'];
   if (data.proposalId) return ['neutral','待确认','核对目标后可写入独立副本并执行嘉立创 DRC。'];
   if (data.sketch) return ['neutral', '草图预览', '仅预览，尚未写入工程或进行电气检查。'];
   const { format, drc } = data.repair?.gates ?? {};
@@ -272,6 +397,11 @@ function verdict(data) {
   if(data.electrical && data.repair?.committed) return [remaining?'warn':'pass','副本已生成',data.summary+remaining];
   if(data.electrical) return ['warn',data.repair?.rolledBack?'已回滚':'已拦截',data.summary];
   if (data.repair?.committed && drc?.skipped) return ['warn', '待检查 DRC', '已生成副本，尚未执行嘉立创 DRC 检查' + remaining];
+  if (data.repair?.committed && data.repair.gates?.geometry?.scope === 'pcb-only') {
+    const fit = data.afterAnalysis?.result?.status;
+    const scope = fit === 'pass' ? '装配复核通过' : fit ? '装配仍需复核' : '本次未验收外壳';
+    return [remaining || (fit && fit !== 'pass') ? 'warn':'neutral','已生成 PCB 副本',scope+remaining];
+  }
   if (data.finalStatus === 'repaired' && data.repair?.committed && remaining) {
     return ['warn', '副本待复核', '已完成修改，未新增违规' + remaining];
   }
@@ -605,7 +735,7 @@ function errorCard(error, { title = '操作未完成' } = {}) {
   return card;
 }
 
-function resultCard(data, { title, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant, onBatchUpdate, onBatchCommit, onRollbackRevision, canRollbackRevision, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange }) {
+function resultCard(data, { title, onLayoutFocus, onLayoutPower, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant, onBatchUpdate, onBatchCommit, onRollbackRevision, canRollbackRevision, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange }) {
   const card = document.createElement('article');
   card.className = 'assistant-result';
   const [tone, status, note] = verdict(data);
@@ -625,6 +755,7 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
   }
   for (const line of measurements(data)) append(card, 'div', line, 'measurement');
 
+  if (data.layoutReview) card.append(layoutCard(data.layoutReview,{onLayoutFocus,onLayoutPower,saveOutputFile,toast}));
   const issues = collectIssues(data);
   if (issues.length) {
     const box = append(card, 'div', '', 'issue-summary-list');
@@ -732,7 +863,7 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
               const replacement = resultCard({ ...data, batchProposal: res.batchProposal }, {
                 title, base, post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant,
                 onBatchUpdate, onBatchCommit, onRollbackRevision, canRollbackRevision,
-                onFocusIssue, onToggleStage, onToggleDiff, onReplayChange,
+                onLayoutFocus, onLayoutPower, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange,
               });
               card.replaceWith(replacement);
             }
@@ -748,6 +879,7 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
       const drcCb = document.createElement('input');
       drcCb.type = 'checkbox';
       drcCb.checked = true;
+      drcCb.disabled = !!bp.requireLiveDrc;
       drcLbl.prepend(drcCb, document.createTextNode('提交时检查嘉立创 DRC'));
       const commitBtn = append(pfoot, 'button', '✓ 确认改板并生成副本', 'btn btn-primary');
       commitBtn.type = 'button';
@@ -872,10 +1004,10 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
       if(saveOutputFile)return saveOutputFile('Production.zip',blob,'application/zip');
       const a=document.createElement('a');a.download='Production.zip';a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
     });
-    button('🚀 在嘉立创打开修好的板子', async () => {
+    button('在嘉立创后台验证副本', async () => {
       const opened = await post(path + '/open-in-eda', {});
-      onOpen?.(opened);
-      toast('已在嘉立创打开工程副本');
+      if (!opened.closed) onOpen?.(opened);
+      toast(opened.closed ? '副本可正常加载，后台会话已关闭' : '已连接嘉立创后台副本');
     });
   }
   const hasChange = (data.afterPcbScene || data.afterAnalysis) && !data.repair?.rolledBack;

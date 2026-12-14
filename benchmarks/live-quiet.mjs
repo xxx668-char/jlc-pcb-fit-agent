@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -32,22 +32,44 @@ test('Win32 前台句柄、嘉立创窗口和活动会话在后台 DRC 前后一
   await mkdir(tmp, { recursive: true });
   assert.equal(path.relative(tmp, await realpath(tmp)), '');
   const dir = await mkdtemp(path.join(tmp, 'quiet-'));
+  t.after(() => rm(dir,{recursive:true,force:true,maxRetries:4}));
   const cli = createEdaCliClient({ tempDir: dir, isolatedProjectRoot: dir });
   if (!cli.detectExecutable()) return t.skip('未安装嘉立创 CLI');
   const before = await desktop(dir);
   t.diagnostic(JSON.stringify(before));
-  if (!before.windows.length || !before.foreground) return t.skip('没有活跃嘉立创窗口或可读前台句柄');
   const sessions = await inventory(cli);
-  if (!sessions.some(([,origin,hidden]) => origin === 'user' && !hidden)) return t.skip('没有活跃用户工程会话');
+  const hasVisibleProject = before.windows.length && before.foreground &&
+    sessions.some(([,origin,hidden]) => origin === 'user' && !hidden);
+  t.diagnostic(hasVisibleProject ? '已有用户工程，验证共存' : '当前无可验证的前台用户工程，验证后台启动及清理');
   const src = path.join(import.meta.dirname, 'pro-datum/RevA');
   const copy = await createProjectCopy(src, path.join(dir, 'project'));
   const bytes = await readFile(copy.pcbPath);
+  // Sample while DRC is running as well as comparing the two endpoint snapshots.
+  const stop = path.join(dir,'stop');
+  const sampler = promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',`
+    $seen = @()
+    $count = 0
+    while (!(Test-Path -LiteralPath $env:STOP_SAMPLING)) {
+      $seen += @(Get-Process -Name lceda-pro,easyeda-pro -ErrorAction SilentlyContinue |
+        Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.MainWindowHandle.ToInt64() })
+      $count++
+      Start-Sleep -Milliseconds 125
+    }
+    @{ count=$count; handles=@($seen | Sort-Object -Unique) } | ConvertTo-Json -Compress
+  `],{windowsHide:true,timeout:150000,env:{...process.env,STOP_SAMPLING:stop,TEMP:dir,TMP:dir}})
+    .then(({stdout})=>JSON.parse(stdout),error=>({error}));
   try {
     const result = await runProjectPcbDrc(cli, copy.manifestPath, { headless: true, fallbackToVisible: false });
     assert.equal(result.headless, true);
     assert.equal(result.totalViolations, 0);
   } finally {
+    await writeFile(stop,'');
     await cli.closeOwnedSessions();
+    const samples = await sampler;
+    assert.ifError(samples.error);
+    assert.ok(samples.count > 0);
+    assert.deepEqual(samples.handles.filter(id=>!before.windows.includes(id)),[]);
+    t.diagnostic('采样 '+samples.count+' 次，未发现新增嘉立创主窗口');
     const after = await desktop(dir);
     t.diagnostic(JSON.stringify(after));
     assert.deepEqual(after, before);

@@ -271,10 +271,8 @@ export function createEdaCliClient({ executable, execRunner, tempDir = process.c
   }
 
   async function openProject(projectEprj3Path, { headless = true, fallbackToVisible = false, mountTimeoutMs = 25000 } = {}) {
-    if (fallbackToVisible !== false || typeof headless !== 'boolean') throw Error('禁止后台会话回退到可见窗口');
+    if (fallbackToVisible !== false || headless !== true) throw Error('禁止后台会话回退到可见窗口');
     const filename = path.resolve(projectEprj3Path);
-    // Visible opens are reserved for the explicit open-copy button.
-    if (!headless) return mount(filename, false, mountTimeoutMs);
     const unlock = await acquireSession();
     try {
       return await tracked(() => mount(filename, true, mountTimeoutMs, unlock));

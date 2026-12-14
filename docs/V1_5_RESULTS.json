@@ -1,0 +1,396 @@
+{
+  "date": "2026-12-14",
+  "version": "1.5.0",
+  "workspaceBase": "deb5860",
+  "scope": "Pre-installation regression. Baseline mapped to the corrected history. See V1_5_NATIVE_ACCEPTANCE.md for the installed build.",
+  "suites": [
+    {
+      "suite": "unit",
+      "exit": 0,
+      "elapsedSeconds": 21,
+      "tests": 268,
+      "pass": 268,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "desktop",
+      "exit": 0,
+      "elapsedSeconds": 14,
+      "tests": 6,
+      "pass": 6,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "desktop": {
+        "version": "1.5.0",
+        "layout": {
+          "checks": 8,
+          "power": true,
+          "focused": 2
+        },
+        "ok": true,
+        "pageErrors": []
+      }
+    },
+    {
+      "suite": "exe",
+      "exit": 0,
+      "elapsedSeconds": 7,
+      "desktop": {
+        "version": "1.5.0",
+        "layout": {
+          "checks": 8,
+          "power": true,
+          "focused": 2
+        },
+        "ok": true,
+        "pageErrors": []
+      }
+    },
+    {
+      "suite": "launcher",
+      "exit": 0,
+      "elapsedSeconds": 7,
+      "desktop": {
+        "version": "1.5.0",
+        "layout": {
+          "checks": 8,
+          "power": true,
+          "focused": 2
+        },
+        "ok": true,
+        "pageErrors": []
+      }
+    },
+    {
+      "suite": "ui",
+      "exit": 0,
+      "elapsedSeconds": 24,
+      "tests": 18,
+      "pass": 18,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "fast",
+      "exit": 0,
+      "elapsedSeconds": 8,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "studio",
+      "exit": 0,
+      "elapsedSeconds": 13,
+      "tests": 5,
+      "pass": 5,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "build",
+      "exit": 0,
+      "elapsedSeconds": 3
+    },
+    {
+      "suite": "pack",
+      "exit": 0,
+      "elapsedSeconds": 5
+    },
+    {
+      "suite": "diagnose",
+      "exit": 0,
+      "elapsedSeconds": 2
+    },
+    {
+      "suite": "status",
+      "exit": 0,
+      "elapsedSeconds": 12
+    },
+    {
+      "suite": "compat",
+      "exit": 0,
+      "elapsedSeconds": 4,
+      "tests": 7,
+      "pass": 7,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "baseline",
+      "exit": 0,
+      "elapsedSeconds": 4,
+      "pass": 5
+    },
+    {
+      "suite": "compare",
+      "exit": 0,
+      "elapsedSeconds": 20
+    },
+    {
+      "suite": "team",
+      "exit": 0,
+      "elapsedSeconds": 73,
+      "tests": 2,
+      "pass": 2,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "qwen",
+      "exit": 0,
+      "elapsedSeconds": 33,
+      "tests": 5,
+      "pass": 5,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "schematic",
+      "exit": 0,
+      "elapsedSeconds": 23,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "linked",
+      "exit": 0,
+      "elapsedSeconds": 13,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "format",
+      "exit": 0,
+      "elapsedSeconds": 7,
+      "pass": 6
+    },
+    {
+      "suite": "eda",
+      "exit": 0,
+      "elapsedSeconds": 121,
+      "pass": 6
+    },
+    {
+      "suite": "layout",
+      "exit": 0,
+      "elapsedSeconds": 41,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "quiet",
+      "exit": 0,
+      "elapsedSeconds": 17,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "agent",
+      "exit": 0,
+      "elapsedSeconds": 108,
+      "tests": 2,
+      "pass": 2,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "livestudio",
+      "exit": 0,
+      "elapsedSeconds": 81,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "routing",
+      "exit": 0,
+      "elapsedSeconds": 128,
+      "tests": 5,
+      "pass": 5,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "electrical",
+      "exit": 0,
+      "elapsedSeconds": 58,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "production",
+      "exit": 0,
+      "elapsedSeconds": 20,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "complex",
+      "exit": 0,
+      "elapsedSeconds": 60,
+      "tests": 9,
+      "pass": 9,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    {
+      "suite": "assembly",
+      "exit": 0,
+      "elapsedSeconds": 36,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    }
+  ],
+  "headless": true,
+  "drcSnapshots": 9,
+  "gates": [
+    {
+      "case": "pro-datum-repair",
+      "status": "repaired",
+      "committed": true,
+      "sourceUnchanged": true,
+      "snapshots": 2,
+      "before": 0,
+      "after": 0,
+      "added": 0
+    },
+    {
+      "case": "pro-datum-rounded-repair",
+      "status": "repaired",
+      "committed": true,
+      "sourceUnchanged": true,
+      "snapshots": 2,
+      "before": 1,
+      "after": 1,
+      "added": 0
+    },
+    {
+      "case": "four-layer-inner-safe",
+      "status": "repaired",
+      "committed": true,
+      "sourceUnchanged": true,
+      "snapshots": 2,
+      "before": 24,
+      "after": 24,
+      "added": 0
+    },
+    {
+      "case": "four-layer-inner-conflict",
+      "status": "blocked",
+      "committed": false,
+      "sourceUnchanged": true,
+      "snapshots": 1
+    },
+    {
+      "case": "RevC-test-hole-0p8mm",
+      "status": "repaired",
+      "committed": true,
+      "sourceUnchanged": true,
+      "snapshots": 2,
+      "before": 0,
+      "after": 0,
+      "added": 0
+    },
+    {
+      "case": "RevC-test-net",
+      "status": "blocked",
+      "committed": false,
+      "sourceUnchanged": true,
+      "snapshots": 0
+    }
+  ],
+  "linked": {
+    "pages": 1,
+    "parts": 25,
+    "repeated": 3,
+    "pins": 70,
+    "compared": 70,
+    "matched": 70,
+    "issues": 0,
+    "breakdown": {}
+  },
+  "extension": {
+    "built": "1.5.0",
+    "verified": true,
+    "registered": true,
+    "installed": "0.5.0",
+    "enabled": true,
+    "versionsMatch": false
+  },
+  "modelReview": {
+    "status": "agree",
+    "votes": [
+      {
+        "provider": "local-qwen",
+        "model": "Qwen2.5-1.5B-Instruct-Q4_K_M",
+        "status": "ok",
+        "key": "schematic",
+        "ms": 984
+      },
+      {
+        "provider": "codex-cli",
+        "model": "gpt-6.3-astra",
+        "status": "ok",
+        "key": "schematic",
+        "ms": 22888
+      }
+    ]
+  },
+  "localModels": [
+    {
+      "model": "local-qwen",
+      "correct": 8,
+      "total": 8,
+      "rawClassification": 6
+    },
+    {
+      "model": "local-qwen-1.5b",
+      "correct": 8,
+      "total": 8,
+      "rawClassification": 8
+    }
+  ],
+  "artifactHashes": {
+    "jlc-pcb-fit-agent-ext_v1.5.0.eext": "0c4250ddb84b099057d55c9d6cb170ba1c50552f9a9d2a4b08f41b9d5b5b9810",
+    "JLC-PCB-Fit-Agent.exe": "ec4ab5bd768c11b5aa5768faabe122ccd007ebb17718c8280cff4b5c608bbe7e",
+    "v15-native.png": "1b237e0fbd6a4c015fac97eb67cb62d44c2c31b8933fe83373fef47999f56e0a",
+    "v15-joint.png": "414d7f182168bd1e58ccad2fc07942a0950af6e1ca7318a8588416f19344d09d"
+  }
+}

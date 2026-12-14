@@ -28,11 +28,11 @@ async function proposalInputs(context) {
 async function preview(context,{snapshot,text}) {
   const {analysis,task,selectedIds,holeRepairTargets,overrides} = context;
   return buildBatchProposal({epcb2Text:text,task,selectedIds,pcbScene:extractPcbScene(text,{full:true}),analysis,holeRepairTargets,
-    overrides, baselineBoard:snapshot.baseline,rules:snapshot.rules,shellBytes:await snapshot.shell?.arrayBuffer()});
+    powerIntent:context.powerIntent, overrides, baselineBoard:snapshot.baseline,rules:snapshot.rules,shellBytes:await snapshot.shell?.arrayBuffer()});
 }
 
-export async function issueBatch(store,run,body,paths,importedProject,fixtureDir) {
-  const context = {task:body.task,selectedIds:body.selectedIds ?? [],binding:body.binding,paths,importedProject,
+export async function issueBatch(store,run,body,paths,importedProject,fixtureDir,powerIntent) {
+  const context = {powerIntent,task:body.task,selectedIds:body.selectedIds ?? [],binding:body.binding,paths,importedProject,
     hashes:run.inputHashes,analysis:run.latestAnalysis,holeRepairTargets:run.holeRepairTargets,modelInfo:run.modelInfo,
     trace:run.ledger.trace,ledger:run.ledger};
   const inputs = await proposalInputs(context);

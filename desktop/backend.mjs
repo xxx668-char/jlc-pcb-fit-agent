@@ -47,7 +47,13 @@ export async function startDesktopBackend({
     await listen(server, preferredPort);
   } catch (error) {
     if (error.code !== 'EADDRINUSE' || !preferredPort) throw error;
-    await listen(server, 0);
+    // The embedded panel also knows this second loopback port when an older
+    // desktop already owns the default one. Explicit custom ports stay custom.
+    try { await listen(server, preferredPort === 4173 ? 4174 : 0); }
+    catch (fallback) {
+      if (fallback.code !== 'EADDRINUSE') throw fallback;
+      await listen(server, 0);
+    }
   }
   const { port } = server.address();
   const origin = `http://${host}:${port}`;

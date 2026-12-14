@@ -26,7 +26,7 @@
         </div>
         <div>
           <div class="brand-title">AI 改板助手</div>
-          <div id="brandSub" class="brand-sub">嘉立创 EDA 专业版 · v1.4</div>
+          <div id="brandSub" class="brand-sub">嘉立创 EDA 专业版 · v1.5</div>
         </div>
       </div>
 
@@ -37,7 +37,7 @@
 
       <div class="topbar-actions">
         <button id="btnOpenCustomModal" data-testid="btnOpenCustomModal" class="btn btn-ghost">打开本地工程</button>
-        <button id="btnModelSettings" class="btn btn-ghost">⚙️ 模型设置（DeepSeek / 中转站）</button>
+        <button id="btnModelSettings" class="btn btn-ghost">模型设置</button>
         <div class="eda-cluster">
           <div id="edaPill" class="status-pill neutral" title="嘉立创连接状态">
             <span class="dot"></span>
@@ -82,6 +82,7 @@
         <form id="agentForm" class="composer">
           <div class="prompt-chips">
             <button type="button" class="prompt-chip" data-prompt="请只读查看这块板的尺寸、层数、器件和网络。">介绍这块板</button>
+            <button type="button" class="prompt-chip" id="layoutOpen" aria-haspopup="dialog">电赛审板</button>
             <button type="button" class="prompt-chip" data-prompt="请为选中的两个同网焊盘布线">AI 布线</button>
             <button type="button" class="prompt-chip" id="moveSelected">移动器件</button>
             <button type="button" class="prompt-chip" data-prompt="请只检查板框、孔位、铜箔间距与焊盘连接，标出问题位置，不要修改。">查找问题</button>
@@ -354,6 +355,28 @@
   </div>
 
   <!-- Modal: Custom Local Project / Agent Paths -->
+  <dialog id="layoutSettings" aria-labelledby="layoutTitle">
+    <form id="layoutForm">
+      <header><strong id="layoutTitle">电赛审板</strong><span>本地只读 · 免 Key</span></header>
+      <p>按焊盘中心距和线宽筛查整板。下方是可调的参考值，请按实际芯片和工艺设置。</p>
+      <div class="layout-fields">
+        <label>去耦电容最远距离 (mm)<input type="number" name="decouplingMm" value="3" min="0.01" max="500" step="0.00001" required /></label>
+        <label>晶振最远距离 (mm)<input type="number" name="crystalMm" value="10" min="0.01" max="500" step="0.00001" required /></label>
+        <label>接口保护最远距离 (mm)<input type="number" name="esdMm" value="5" min="0.01" max="500" step="0.00001" required /></label>
+        <label>电源线最小宽度 (mm)<input type="number" name="powerWidthMm" value="0.40" min="0.01" max="5" step="0.00001" required /></label>
+      </div>
+      <label>额外电源网（可选，逗号分隔，区分大小写）
+        <input name="powerNets" placeholder="已识别 3V3、VCC、VBUS 等，可补充 SYS_PWR" maxlength="1024" />
+      </label>
+      <details id="engOptions"></details>
+      <p class="layout-error" role="alert" hidden></p>
+      <footer>
+        <button type="button" id="layoutCancel" class="btn btn-ghost">取消</button>
+        <button type="submit" value="example" class="btn btn-ghost">体验四层样板</button>
+        <button type="submit" value="current" class="btn btn-primary" id="layoutRun">检查当前板</button>
+      </footer>
+    </form>
+  </dialog>
   <div id="customModal" data-testid="customModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="panel-header">
@@ -454,6 +477,8 @@
 <form method="dialog"><h3>装配核对 · mm</h3>
 <p>仅在本机计算。模型按原始坐标放置，可导入外壳或已定位的器件。装配预览不改变工程与放行结果。</p>
 <label>器件来源 <select id="modelSource"><option value="param">封装尺寸预览</option><option value="library">本地 OBJ / STEP 库</option><option value="native">嘉立创整板 OBJ</option></select></label>
+<label><input id="nativeFinish" type="checkbox" checked> 原生板面使用所选阻焊色预览</label>
+<details id="modelCoverage"><summary>器件来源</summary></details>
 <label>外壳 STEP <input id="shellStep" type="file" accept=".stp,.step"></label>
 <label>器件 STEP <input id="partStep" type="file" accept=".stp,.step"></label>
 <label>壳体 X 平移 <input type="number" id="shellX" value="0" step="any"></label>

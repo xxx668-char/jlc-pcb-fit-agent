@@ -46,13 +46,20 @@ function mechanical(action, patch) {
 }
 
 export function buildBatchProposal({epcb2Text,task,selectedIds,pcbScene,analysis,holeRepairTargets = [],
-  baselineBoard,shellBytes,rules,overrides = {}}) {
-  const intent = parseBatchIntent(task,{selectedIds,pcbScene});
+  baselineBoard,shellBytes,rules,powerIntent,overrides = {}}) {
+  const intent = powerIntent ?? parseBatchIntent(task,{selectedIds,pcbScene});
+  if (powerIntent) {
+    const matches = new Set(pcbScene.tracks.map(t => t.netName).filter(n =>
+      n && n.toUpperCase() === powerIntent.netName.toUpperCase()));
+    if (matches.size !== 1 || !matches.has(powerIntent.netName)) throw invalid('电源网不存在或大小写有歧义，请重新审板');
+  }
   if (!intent) return null;
   const params = {...intent,...overrides};
   if (overrides.targetTrackWidthMm != null) params.targetNarrowTrackMm = overrides.targetTrackWidthMm;
   const plan = planDfmFixes(epcb2Text,params);
-  if (analysis?.result?.status === 'fail' && !analysis.result.pad_net_check?.changes?.length) {
+  if (powerIntent && plan.items.some(item => item.kind !== 'widen-net-tracks' || item.netName !== powerIntent.netName))
+    throw invalid('预检范围超出目标电源网');
+  if (!powerIntent && analysis?.result?.status === 'fail' && !analysis.result.pad_net_check?.changes?.length) {
     if (analysis.result.cavity_checks?.some(c => c.candidate?.status === 'fail')) {
       const trim = patchTrimOutline({epcb2Text,baselineBoard,shellBytes,rules:rules ?? analysis.result.rules});
       if (trim.safe && trim.applied) plan.items.push(mechanical({type:'patch-outline'},trim));
@@ -63,7 +70,7 @@ export function buildBatchProposal({epcb2Text,task,selectedIds,pcbScene,analysis
       if (moved.safe && moved.applied && moved.patchedText !== epcb2Text) plan.items.push(mechanical(action,moved));
     }
   }
-  return {...plan, params, targetTrackWidthMm:plan.targetWidthMm, targetSlotMm:params.targetSlotMm ?? 1.05};
+  return {...plan, ...(powerIntent && {requireLiveDrc:true}), params, targetTrackWidthMm:plan.targetWidthMm, targetSlotMm:params.targetSlotMm ?? 1.05};
 }
 
 export function proposalMessage({items}) {
@@ -107,6 +114,8 @@ export function createProposalStore({ttlMs = 600000} = {}) {
         typeof input.proposalId !== 'string' || (input.runLiveDrc !== undefined && typeof input.runLiveDrc !== 'boolean'))
       throw invalid('方案编号、版本或提交参数无效');
     const entry = current(input), ids = input.selectedItemIds;
+    if (entry.powerIntent && (input.runLiveDrc === false || input.targetSlotMm !== undefined ||
+        input.targetTrackWidthMm < .01 || input.targetTrackWidthMm > 5)) throw invalid('电源网方案只允许调整线宽并执行真机 DRC');
     if (commit || ids !== undefined) {
       if (!Array.isArray(ids) || (commit && !ids.length) || new Set(ids).size !== ids.length ||
           ids.some(id => !entry.plan.items.some(i => i.id === id && (!commit || i.safe)))) throw invalid('请选择有效、可执行且不重复的项目');

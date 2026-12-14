@@ -1,6 +1,10 @@
 # JLC-PCB-Fit-Agent
 
-> **V1.4.0 外部使用者与开发者入口**　初次使用请直接查看[**完整使用手册**](docs/USER_GUIDE.md)（含 Windows 一键启动、DeepSeek / 中转站配置、查找错误、查看更改过程与常见问题排查）。完整设计边界与技术规范见[工作流与支持范围](docs/V1_WORKFLOW.md)。遇到报错可在界面左侧打开**知识库**，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
+**v1.5**　[原理图与 PCB 联合审查、供电估算、模型复核和 3D](docs/JOINT_REVIEW.md) · [客户端安装与原生联动验收](docs/V1_5_NATIVE_ACCEPTANCE.md) · [联合审查验证记录](docs/V1_5_VERIFICATION.md)
+
+选择 **电赛审板 → 联合审查** 可读取同工程原理图或外部网表。默认仅本地检查。普通对话支持流式服务、停止与同板只读追问。桌面版和扩展共用审板组件。
+
+> **V1.5.0 外部使用者与开发者入口**　初次使用请直接查看[**完整使用手册**](docs/USER_GUIDE.md)（含 Windows 一键启动、DeepSeek / 中转站配置、查找错误、查看更改过程与常见问题排查）。完整设计边界与技术规范见[工作流与支持范围](docs/V1_WORKFLOW.md)。遇到报错可在界面左侧打开**知识库**，或运行 `node scripts/diagnose.mjs "错误关键词"`。下文早期版本的验收记录仅描述当时状态。
 
 > 面向开源硬件改版与复刻的**嘉立创 EDA 板壳装配验收与安全闭环修复智能体**
 >
@@ -8,11 +12,17 @@
 
 ---
 
+## 电赛审板体验
+
+在桌面或网页工作台点 **电赛审板 → 体验四层样板**。无需模型 Key。点击芯片与电容的位号可以同时定位焊盘，检查晶振、接口保护和电源走线后可导出离线报告。电源线加粗逐网预检，确认后只写副本，强制运行原生 DRC。[检查范围与模型对照](docs/LAYOUT_REVIEW.md) · [本轮实测记录](docs/LAYOUT_VERIFICATION.md)
+
+![在四层样板同时定位 U1.6 和 C2.1，核对中心距和同网关系](docs/layout-screen.png)
+
 ## 给使用者的 3 步快速开始
 
 1. **前置准备**：安装 **Node.js `>= 22.18`**（<https://nodejs.org/>）；如需要真机 DRC 与画布同步定位，再安装 **嘉立创 EDA 专业版 `>= 4.1.70`**（可选，无客户端也可完整离线使用工作台）。
 2. **启动工作台或独立桌面 App**：
-   - **独立桌面 App（Electron Windows 桌面版）**：直接双击 [`start-desktop.bat`](start-desktop.bat) 或运行打包后的 `dist-desktop/JLC-PCB-Fit-Agent-win32-x64/JLC-PCB-Fit-Agent.exe`（开发运行：`npm run desktop:start`；重新打包绿色便携版：`npm run desktop:pack`）。桌面版原生集成 Windows 文件/工程目录选择器与「另存为」导出对话框，直接只读读取本机路径且不改动源工程。
+   - **独立桌面 App（Electron Windows 桌面版）**：直接双击 [`start-desktop.bat`](start-desktop.bat) 或运行打包后的 `dist-desktop/JLC-PCB-Fit-Agent-win32-x64-v1.5.0/JLC-PCB-Fit-Agent.exe`（开发运行：`npm run desktop:start`；重新打包绿色便携版：`npm run desktop:pack`）。桌面版原生集成 Windows 文件/工程目录选择器与「另存为」导出对话框，直接只读读取本机路径且不改动源工程。
    - **Windows Web 一键启动**：直接双击项目根目录的 [`start.bat`](start.bat)（首次运行自动安装依赖并打开浏览器；端口占用可运行 `start.bat 4175`）。
    - **命令行通用**：
      ```powershell
@@ -23,8 +33,8 @@
 3. **开始使用**：
    - **零配置体验**：直接将 `.PcbDoc` / `.epcb2` / `.epro2` / `.zip` / `.stl` 拖入工作台，或在「打开本地工程」中选文件并点击 **「✨ 自动生成规则」**，无需手写路径或规则 JSON，免 API Key 即可查看错误原因、操作步骤与改前改后对比；
    - **嘉立创快捷键与一键导出**：适配 `T/B/1/2`、`Shift+S`、`Alt+2/3/4/5`、`Alt+W/V/P/R/K`、`K`/`Home`、`G`、`H`、`Ctrl+F` 等嘉立创 EDA 专业版操作习惯，工具栏支持一键「加载真实 3D」与高清 2D/3D PNG 截图；
-   - **接入大模型**：右上角点「⚙️ 模型设置（DeepSeek / 中转站）」，填入接口地址、密钥和模型后点「测试连接」并保存（密钥仅存本机浏览器）；
-   - **插件联动**（可选）：在嘉立创「高级 → 扩展管理器」导入 [`extension/build/dist/jlc-pcb-fit-agent-ext_v1.4.0.eext`](extension/build/dist/jlc-pcb-fit-agent-ext_v1.4.0.eext)。
+   - **接入大模型**：右上角点「模型设置」，填入接口地址、密钥和模型后点「测试连接」并保存（密钥仅存本机浏览器）；
+   - **插件联动**（可选）：在嘉立创「高级 → 扩展管理器」导入 [`extension/build/dist/jlc-pcb-fit-agent-ext_v1.5.0.eext`](extension/build/dist/jlc-pcb-fit-agent-ext_v1.5.0.eext)。
 
 👉 更多详细图文操作（含 AI 报错解读、操作进度回放、7 色 3D 实物展示、STEP 对齐、布线与生产包导出），请阅读 [**docs/USER_GUIDE.md**](docs/USER_GUIDE.md)。
 
@@ -43,8 +53,8 @@
 1. 在「对象导航」里选网络，按 **T / B / 1 / 2** 切层，按 **Shift + S** 单层查看，按 **M** 使用两点测距尺，按 **?** 查看鼠标操作、测距和布线快捷键；支持 **「问题凸显 / 正常亮度 / 高亮全层」** 三档嘉立创冷静铜色切换，问题图元自动高对比提示。
 2. 对话流支持 **「查找问题」** 与报错诊断，AI 会在回复卡片内分条列清错误类型、涉及图层/网络/坐标、原因及修复建议；执行 **「安全修复」** 等编辑指令时实时展示分步执行进度、改前→改后数值对比，并提供 **「🔀 对比改前/改后」「✨ 高亮更改差异」「▶ 回放更改过程」** 一键对照。
 3. 选择「联动」并排查看二维画板和三维外壳。「剖面」可以拖动剖切位置。在「打开本地工程」选「四层 MCU 示例」，点击「检查板壳尺寸」。切换到「3D 装配」，支持 7 种嘉立创阻焊配色与立体 FR4/铜皮/器件建模，在「导入 STEP · 对齐」中选择本地器件库、双孔旋转对齐或嘉立创整板 OBJ。实际限高仍需复核。
-4. 在「打开本地工程」选择「布线与移件示例」，按 Shift 选中左侧两个 GND 焊盘，点击「AI 布线」并发送。核对走线路径后点击「确认写入副本并检查 DRC」。从输出卡片打开副本，在嘉立创的「高级 → AI 改板助手 → 打开 AI 改板助手面板」中选择 R1，发送「将 R1 移至 (3, 0.3) mm」，再次确认。连续修改要以刚生成的副本为输入。手绘草图和明确指定「仅预览」的建议不会写入工程。
-5. 打开带外壳和规则的样例，用「试调板边」或输入「右边内缩 0.25 mm」。板边内缩和无网络的非金属化安装孔移动需要装配输入。核对检查状态后下载 ZIP 或在嘉立创中打开副本。跳过真机 DRC 时仍待验证。
+4. 在「打开本地工程」选择「布线与移件示例」，按 Shift 选中左侧两个 GND 焊盘，点击「AI 布线」并发送。核对走线路径后点击「确认写入副本并检查 DRC」。从输出卡片下载压缩包，解压后在嘉立创打开副本，在嘉立创的「高级 → AI 改板助手 → 打开 AI 改板助手面板」中选择 R1，发送「将 R1 移至 (3, 0.3) mm」，再次确认。连续修改要以刚生成的副本为输入。手绘草图和明确指定「仅预览」的建议不会写入工程。
+5. 打开带外壳和规则的样例，用「试调板边」或输入「右边内缩 0.25 mm」。板边内缩和无网络的非金属化安装孔移动需要装配输入。核对检查状态后可下载 ZIP 或在嘉立创后台验证副本，验证完成自动关闭。跳过真机 DRC 时仍待验证。
 
 [V1.4 快速操作与端到端验收](benchmarks/results/v1.4-acceptance.md) · [V1.3 复杂电路与真实 3D 验收](benchmarks/results/v1.3-acceptance.md) · [插件与 AI 布线、移件验收](benchmarks/results/electrical-report.md) · [画板联动和三维装配验收](benchmarks/results/studio-report.md) · [原始 DRC 记录](benchmarks/results/live-eda-e2e-latest.json)
 
@@ -61,8 +71,8 @@
 ```mermaid
 flowchart TD
     User["开发者 / AI 宿主 (Antigravity · Codex · Claude Code · Trae)"] --> Skill["L4 · 标准渐进式披露 Skill (skills/jlc-pcb-fit/SKILL.md)"]
-    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.4.0)"]
-    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.4.0 .eext)"]
+    User --> WebUI["L4 · 嘉立创风格多层 PCB 与 AI 协同工作台 (packages/ui-dashboard · v1.5.0)"]
+    User --> Ext["L4 · 嘉立创 EDA 专业版内嵌 AI 副驾 (extension · v1.5.0 .eext)"]
 
     Skill --> Agent["L3 · Fit-Agent 编排层 (packages/fit-agent)<br/>Plan-and-Solve · ReAct · Reflection · Constraint Ledger · 多厂商 LLM 客户端"]
     WebUI --> Bridge
@@ -109,7 +119,7 @@ npm test
 - **入口 C · 嘉立创 EDA 专业版扩展**（请先启动本地画板服务）
   ```powershell
   npm run ext:build
-  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.4.0.eext
+  # 在嘉立创 EDA 专业版：高级 → 扩展管理器 → 导入 extension/build/dist/jlc-pcb-fit-agent-ext_v1.5.0.eext
   # 菜单进入 AI 改板助手 → 打开 AI 改板助手面板
   ```
 

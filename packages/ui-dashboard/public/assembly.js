@@ -1,3 +1,5 @@
+import { previewColors } from './native-finish.js';
+import { packageSolid,packageProfile } from './package-solids.js';
 import { meshContact, mountDelta, alignTwoMounts, importStep } from './mesh-fit.js';
 import * as T from 'three';
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -400,7 +402,7 @@ function buildBoard(group, scene, points, z, thickness, height, commands, edge, 
         geo.computeVertexNormals();
         body = new T.Mesh(geo, compMats.silver);
       } else
-        body = buildComponentMesh(
+        body = packageSolid(packageProfile(p),compMats) ?? buildComponentMesh(
           p.designator,
           w,
           h,
@@ -468,7 +470,7 @@ async function loadModels(mode, current, signal) {
     if (current.commands.length) throw Error('请先清空草图，再叠加已保存版本');
     if (!current.source?.newProjectDir || !current.source.expectedSha256)
       throw Error('请先载入本地工程并核对版本');
-    const r = await fetch('/api/studio/native-3d', {
+    const r = await fetch('/api/studio/native-3d?colors=1', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(current.source),
@@ -476,9 +478,13 @@ async function loadModels(mode, current, signal) {
     });
     if (!r.ok) throw Error((await r.json()).error);
     if (r.headers.get('X-PCB-SHA256') !== current.source.expectedSha256) throw Error('图页版本不匹配');
+    const bytes = await r.arrayBuffer();
+    const n = +(r.headers.get('X-Mesh-Bytes') || bytes.byteLength);
+    const materials = +r.headers.get('X-Materials');
+    if (!n || n%36 || bytes.byteLength !== n+(materials ? n/4 : 0)) throw Error('原生模型数据不完整');
     return {
-      nativeData: new Float32Array(await r.arrayBuffer()),
-      note: ' · 原生整板叠加，可能含自动生成模型，位置请复核',
+      nativeData:{vertices:new Float32Array(bytes,0,n/4),colors:materials ? new Uint8Array(bytes,n) : null},
+      note:' · 嘉立创整板 · '+(materials ? materials+' 组材质' : '未附材质，单色显示')+' · 可能含自动生成模型',
     };
   }
   if (mode !== 'library') return { note: '' };
@@ -502,7 +508,7 @@ async function loadModels(mode, current, signal) {
     if (budget < 0) throw Error('装配模型合计超过 96 MB，请简化模型');
     for (const id of ids) library.set(id, data);
   }
-  return { library, note: ' · 本地模型 ' + library.size + ' 件，其他按封装估算' };
+  return { library, note: '' };
 }
 
 export function createAssembly($, syncState = () => {}) {
@@ -617,13 +623,45 @@ export function createAssembly($, syncState = () => {}) {
     const maskKey = $('solderMaskColor')?.value || 'green';
     free(board);
     buildBoard(board, scene, pts, centerZ, thickness, height, commands, edge, maskKey, library);
+    const partsInfo = scene?.components ?? [];
+    const detailed = partsInfo.filter(p=>!library?.has(p.id) && packageProfile(p)).length;
+    const realCount=library?.size ?? 0;
+    const generic=partsInfo.length-realCount-detailed;
+    const mode = nativeData && !commands.length;
+    $('nativeFinish').disabled=!!commands.length;
+    if (mode) $('modelSource').value='native';
+    if (!nativeData) modelNote = height>0 ? ' · 本地模型 '+realCount+' · 精细估算 '+detailed+' · 通用估算 '+generic : ' · 已隐藏器件';
+    const coverage=$('modelCoverage');
+    coverage.replaceChildren();
+    const sourceSummary=document.createElement('summary');
+    sourceSummary.textContent=mode ? '整板导出 · 无逐件来源' : '器件来源 · '+realCount+' / '+partsInfo.length+' 件使用本地模型';
+    coverage.append(sourceSummary);
+    const list=document.createElement('div');
+    list.style.cssText='max-height:160px;overflow:auto;overflow-wrap:anywhere;font:12px/1.7 system-ui';
+    if (mode) list.textContent='整板导出可能含自动生成的外形，壳体检查仍基于本地估算包络。';
+    else for (const p of partsInfo) {
+      const row=document.createElement('div');
+      row.textContent=(p.designator || '未标注')+' · '+(library?.has(p.id)?'本地文件':packageProfile(p)?'精细估算':'通用估算')+
+        ' · '+(p.lcscPart || p.footprint || '未知封装');
+      list.append(row);
+    }
+    coverage.append(list);
     contactInfo = '';
     const model = partData && imported(partData, 0xedac55);
     if (model) board.add(model);
     if (nativeData && !commands.length) {
-      const obj = imported(nativeData, 0x728594);
-      obj.material.opacity = 0.65;
-      obj.material.depthWrite = false;
+      // Show exactly one board. Keep the estimates available for the separate
+      // shell-envelope check without drawing two coincident sets of surfaces.
+      for (const child of board.children) if (child!==model) child.visible=false;
+      const obj = imported(nativeData.vertices, nativeData.colors ? 0xffffff : 0x728594);
+      if (nativeData.colors) {
+        obj.material.vertexColors=true;
+        const [l,b,r,t]=bounds(pts);
+        const finish=previewColors(nativeData,(r-l)*(t-b),$('nativeFinish').checked && SOLDER_MASK_PALETTES[maskKey]);
+        obj.geometry.setAttribute('color',new T.BufferAttribute(finish.out,3,true));
+        if (finish.applied) contactInfo+=' · 阻焊色预览';
+      }
+      obj.material.transparent=false;
       // Pro exports XY in board mm, Z=0 on the top copper surface.
       const frame = scene?.pcbFrame;
       obj.position.set(...(frame?.origin ?? [0, 0]), centerZ + thickness / 2);
@@ -634,7 +672,7 @@ export function createAssembly($, syncState = () => {}) {
     const parts = board.children.filter((part) => part.userData.part);
     if (parts.length && shell.children.length) {
       const hits = surfaceContacts(parts, shell.children[0].geometry.attributes.position);
-      contactInfo =
+      contactInfo +=
         hits === null
           ? ' · 网格过大，未估算接触'
           : hits.length

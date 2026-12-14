@@ -848,6 +848,7 @@ export function createStudio({
     showTree,
     view: () => view,
     loading: () => loading,
+    hasDraft: () => !!hist.commands.length || !!edge,
     selectionCount: () => selected.size,
     ids: () => [...selected].slice(0, 64),
     setSelection: (ids) => select(items.filter((o) => ids.includes(o.id))),

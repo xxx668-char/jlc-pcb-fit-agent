@@ -1,4 +1,4 @@
-import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard, errorCard } from './assistant-ui.js';
+import { setupEngineering, liveAnswer, clearConversation, dimensions, postJson, setupModels, setupComposer, localHelpCard, plain, verdict, issueName, targetFor, resultCard, errorCard } from './assistant-ui.js';
 import {installReadState} from './read-state.js';
 import {versions,changes} from './versions.js';
 import {createStudio} from './studio.js';
@@ -130,12 +130,10 @@ const studio=createStudio({state,svg, syncState:()=>page.sync(),draw:()=>renderC
   point:clientToSvg,toast:showToast,download:downloadFile,
   async commit(gesture,expectedSha256,expectedCaseSha256){
     if($('agentTask').hasAttribute('aria-busy') || $('btnRunAgent').disabled)return;
-    const entry=$('agentTask'),saved=entry.value;
     const message=gesture.edge?'确认内缩'+({left:'左',right:'右',top:'上',bottom:'下'})[gesture.edge]+'边 '+gesture.amountMm+' mm':'确认移孔 '+gesture.holeId+' → ('+gesture.targetXyMm.join(', ')+') mm';
-    entry.value=message;
     const request={gesture,expectedSha256,expectedCaseSha256};
     state.confirmed=request;
-    try{await sendMessage();}finally{state.confirmed=null;if(entry.value===message)entry.value=saved;}
+    try{await sendMessage(undefined, message);}finally{state.confirmed=null;}
   }
 });
 
@@ -266,6 +264,7 @@ function zoomBy(factor, cx = null, cy = null) {
 
 function focusOnPoint(xy) {
   if (!Array.isArray(xy) || xy.length < 2) return;
+  state.layoutFocus = null;
   state.focusPoint = xy;
   const span = Math.max(Math.min(state.fitBox.w, state.fitBox.h) * 0.28, 3.2);
   const aspect = state.fitBox.w / Math.max(state.fitBox.h, 0.1);
@@ -404,7 +403,7 @@ window.addEventListener('resize', updateScaleBar);
 $('btnZoomIn').addEventListener('click', () => zoomBy(0.8));
 $('btnZoomOut').addEventListener('click', () => zoomBy(1.25));
 $('btnZoomFit').addEventListener('click', () => {
-  state.focusPoint = null;
+  state.layoutFocus = state.focusPoint = null;
   state.viewBox = { ...state.fitBox };
   renderCad(false);
   applyViewBox();
@@ -468,6 +467,8 @@ function computeFitBox(plot, scene) {
 function renderCad(resetZoom = false) {
   callouts.replaceChildren();
   const active = getActiveAnalysis();
+  if (state.layoutFocus && (studio.hasDraft() || !state.layoutFocus.ids.every(id=>studio.ids().includes(id))))
+    state.layoutFocus = null;
   const plot = studio.getPlot();
   const scene = studio.current();
   showInnerLegend(scene ?? { regions: [], tracks: [], pads: [] });
@@ -678,7 +679,7 @@ function renderCad(resetZoom = false) {
           `<circle cx="${x}" cy="${sy}" r="${Math.max(p.holeMm / 2, sw * 0.8)}" fill="#06080c" stroke="#475569" stroke-width="${sw * 0.35}" pointer-events="none" />`
         );
       }
-      if (p.netName && netLabels.length < 140 && Math.min(w, h) >= 0.22) {
+      if (p.netName && (!state.layoutFocus || state.layoutFocus.ids.includes(p.id)) && netLabels.length < 140 && Math.min(w, h) >= 0.22) {
         const labelSize = Math.min(Math.min(w, h) * 0.42, fontSize * 0.75, 0.42);
         if (labelSize >= 0.1) {
           netLabels.push(
@@ -704,7 +705,7 @@ function renderCad(resetZoom = false) {
   }
   if (scene?.tracks?.length && netLabels.length < 180) {
     for (const tr of scene.tracks) {
-      if (!tr.netName || !tr.points || tr.points.length < 2) continue;
+      if (!tr.netName || !tr.points || tr.points.length < 2 || (state.layoutFocus && !state.layoutFocus.ids.includes(tr.id))) continue;
       if (tr.layerId === 1 && !$('layerTop').checked) continue;
       if (tr.layerId === 2 && !$('layerBottom').checked) continue;
       if (inner(tr.layerId) && !$('layerInner').checked) continue;
@@ -874,6 +875,7 @@ function renderCad(resetZoom = false) {
 
   svg.innerHTML = out.join('')+(state.diff?changes(state.payload):'');
   studio.render();
+  drawLayoutFocus();
   positionCallouts();
   Object.assign(svg.dataset, { ready: 'true', primCount: state.primIndex.size });
   page.sync();
@@ -931,16 +933,29 @@ function renderVerdict() {
   $('verdictLabel').textContent = status;
   $('verdictHeadline').textContent = note;
   $('verdictDuration').textContent = p.durationMs != null ? p.durationMs + ' ms' : '';
+  const layout = !res && !p.repair && p.layoutReview;
+  const metrics = layout && (layout.schematic || layout.power) ? [
+    ['网表差异',layout.schematic?.total ?? '未导入'],
+    ['供电待查',layout.power ? (layout.power.total ? layout.power.count+Number(layout.power.path.status==='review') : '未找到线段') : '未估算'],
+    ['布局超偏好',layout.counts.review],['布局待确认',layout.counts.unknown],
+  ] : layout ? [['已筛查',layout.total],['超出偏好',layout.counts.review],
+    ['证据不足',layout.counts.unknown],['范围内',layout.counts.within]] : [];
+  for (const [i,id] of ['kpiClearance','kpiOutside','kpiHoleOffset','kpiPadNet'].entries()) {
+    const label = $(id).previousElementSibling;
+    label.dataset.defaultLabel ??= label.textContent;
+    label.textContent = metrics[i]?.[0] ?? label.dataset.defaultLabel;
+    $(id).textContent = metrics[i] ? metrics[i][1]+(typeof metrics[i][1]==='number'?' 项':'') : '—';
+  }
   if (!res) {
-    for (const id of ['kpiClearance', 'kpiOutside', 'kpiHoleOffset', 'kpiPadNet']) $(id).textContent = '—';
     for (const n of [1, 2, 3]) setGate(n, '', '未检查', '只读查看');
-    if(p.electrical){
+    if(p.electrical || p.repair?.gates?.geometry?.scope === 'pcb-only'){
       const gates=p.repair?.gates??{};
       for(const [index,key] of [[1,'format'],[3,'drc']]){
         const g=gates[key];
-        setGate(index,g?(g.passed?'pass':'fail'):'',g?(g.passed?'通过':'未通过'):'未执行',g?.afterTotal!=null?g.beforeTotal+' → '+g.afterTotal+' 项':'仅修改副本');
+        if(g?.skipped) setGate(index,'warn','未执行','请检查工程副本');
+        else setGate(index,g?(g.passed?'pass':'fail'):'',g?(g.passed?'通过':'未通过'):'未执行',g?.afterTotal!=null?g.beforeTotal+' → '+g.afterTotal+' 项':'仅修改副本');
       }
-      setGate(2,'','未检查','未提供外壳，单独核对 PCB 净距');
+      setGate(2,'','未检查','仅核对 PCB，未验收外壳');
     }
     return;
   }
@@ -962,8 +977,9 @@ function renderVerdict() {
   if (format) setGate(1, format.passed ? 'pass' : 'fail', badge(format.passed),
     format.passed ? '没有新增格式问题' : '请核对文件内容');
   else setGate(1, '', '未检查', '未写入文件');
-  const checked = geometry ? geometry.passed : res.status === 'pass';
-  setGate(2, checked ? 'pass' : 'warn', !geometry && res.status === 'unknown' ? '待复核' : badge(checked),
+  const fitGate = geometry?.scope === 'pcb-only' ? null : geometry;
+  const checked = fitGate ? fitGate.passed : res.status === 'pass';
+  setGate(2, checked ? 'pass' : 'warn', !fitGate && res.status === 'unknown' ? '待复核' : badge(checked),
     checked ? '符合所选规则' : '请查看待处理问题');
   if (!drc || drc.skipped) setGate(3, drc ? 'warn' : '', '未检查', drc ? '请在嘉立创中检查副本' : '本次未执行 DRC');
   else setGate(3, drc.passed ? 'pass' : 'fail', badge(drc.passed), drc.passed ? '未新增违规项' : '副本已恢复原样');
@@ -997,13 +1013,51 @@ async function locateInJlcEda({ primitiveIds = [], netName = '', markers = [] } 
 // ECO & Defect List
 function renderEcoList() {
   const items = state.payload?.ecoItems ?? [];
-  $('ecoCount').textContent = String(items.length);
+  const data = state.payload;
+  const report = data?.layoutReview;
+  const power=report?.power;
+  const pending = report ? report.counts.review + report.counts.unknown + (report.schematic?.total ?? 0) +
+    (power ? power.count+power.unknown+Number(power.path.status==='review' || !power.total) : 0) : 0;
+  $('ecoCount').textContent = String(items.length + pending);
   const el = $('ecoList');
+  el.replaceChildren();
+  if (report) {
+    function jump(row,text) {
+      const b = document.createElement('button');
+      b.type='button';
+      b.className='eco-card layout-jump';
+      b.textContent=text;
+      b.onclick=()=>{
+        if (!row.anchors?.length) return showToast('没有对应的板上图元，请对照原理图核对');
+        try { showLayoutFinding(data,row); } catch (e) { showToast(e.message); }
+      };
+      el.append(b);
+    }
+    for (const row of report.schematic?.findings.slice(0,5) ?? [])
+      jump(row,'原理图 · '+row.label+'　'+row.expected+' → '+row.observed);
+    for (const row of power?.items.filter(r=>r.narrow||r.overBudget).slice(0,4) ?? [])
+      jump(row,'供电 · '+power.net+'　L'+row.layerId+' · '+row.dropMv.toFixed(2)+' mV');
+    if (power?.path.status==='review') jump(power.items[0],'供电路径 · '+power.net+' · '+power.path.dropMv.toFixed(2)+' mV');
+    for (const row of report.findings.filter(r => r.status !== 'within').slice(0,12)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'eco-card layout-jump';
+      const name = row.anchors.map(a => a.label).join(' → ');
+      b.textContent = (row.status === 'unknown' ? '需核对' : '超出偏好')+' · '+name+
+        (row.measuredMm == null ? ' · '+row.net : ' · '+row.measuredMm+' mm');
+      b.title = row.note;
+      b.onclick = () => {
+        try { showLayoutFinding(data,row); } catch (e) { showToast(e.message); }
+      };
+      el.append(b);
+    }
+    if (pending > el.childElementCount) el.append('其余项目请查看审板报告');
+    if (pending && !items.length) return;
+  }
   if (!items.length) {
     el.innerHTML = '<div class="empty-msg">暂无待处理问题。</div>';
     return;
   }
-  el.innerHTML = '';
   const scene = getActivePcbScene();
   for (const item of items) {
     const card = document.createElement('div');
@@ -1127,10 +1181,62 @@ function stopReplay() {
   replayRun++;
 }
 
+// Resolve IDs against the displayed scene so placement and stage transforms stay aligned.
+function showLayoutFinding(data,row) {
+  if (state.payload !== data || (data.afterPcbScene && state.stage !== 'after'))
+    throw Error('画板已切换，请重新审板');
+  if (studio.hasDraft()) throw Error('请先结束草图编辑，再定位已保存的焊盘');
+  const scene = studio.current();
+  const points = row.anchors.map(a => {
+    if (a.kind === 'pad') return scene.pads.find(p => p.id === a.id)?.xy;
+    const line = scene.tracks.find(t => t.id === a.id);
+    return line?.points[0].map((x,i) => (x+line.points[1][i])/2);
+  });
+  if (points.some(p => !p || !p.every(Number.isFinite))) throw Error('当前画布未加载该图元，请对照导出报告的坐标');
+  if (studio.view() !== 'flat') $('flatTab').click();
+  setToolMode('select');
+  state.focusPoint = null;
+  const [a,b=a] = points;
+  const w = Math.max(6,Math.abs(a[0]-b[0])+5), h = Math.max(6,Math.abs(a[1]-b[1])+5);
+  state.viewBox = {x:(a[0]+b[0]-w)/2,y:(-a[1]-b[1]-h)/2,w,h};
+  state.layoutFocus = {points,ids:row.anchors.map(a => a.id),mm:row.measuredMm};
+  studio.setSelection(state.layoutFocus.ids);
+  applyViewBox();
+}
+
+function drawLayoutFocus() {
+  const focus = state.layoutFocus;
+  if (!focus) return;
+  const group = document.createElementNS(svg.namespaceURI,'g');
+  group.id = 'layoutFocus';
+  group.setAttribute('pointer-events','none');
+  function draw(tag,attrs) {
+    const node = document.createElementNS(svg.namespaceURI,tag);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    group.append(node);
+    return node;
+  }
+  const [a,b] = focus.points;
+  const scale = Math.max(state.viewBox.w,state.viewBox.h)/38;
+  if (b) {
+    draw('line',{x1:a[0],y1:-a[1],x2:b[0],y2:-b[1],stroke:'#fde047','stroke-width':.25*scale,'stroke-dasharray':scale+' '+scale*.5});
+    draw('text',{x:(a[0]+b[0])/2,y:-(a[1]+b[1])/2-scale,'text-anchor':'middle','font-size':scale*1.5,
+      'font-weight':700,'paint-order':'stroke',stroke:'#081729','stroke-width':.42*scale,fill:'#fff'}).textContent=focus.mm+' mm';
+  }
+  for (const [x,y] of focus.points) draw('circle',{cx:x,cy:-y,r:1.18*scale,stroke:'#fde047',fill:'#facc1526','stroke-width':.26*scale});
+  svg.append(group);
+}
+
 function appendAgentCard(data, title) {
   const card = resultCard(data, {
     title, post: postJson, toast: showToast, locate: locateInJlcEda,
     saveOutputFile: desktopBridge ? (name, blob, mime) => saveDesktopFile(name, blob, mime) : undefined,
+    onLayoutFocus: row => showLayoutFinding(data,row),
+    async onLayoutPower(row) {
+      if (state.payload !== data || studio.hasDraft()) throw Error('画板已变化，请先重新审板');
+      await sendMessage({task:'预检 '+row.net+' 走线加粗至 '+row.limitMm+' mm',
+        expectedSha256:data.layoutReview.sourceSha256, reviewPower:{netName:row.net,targetTrackWidthMm:row.limitMm}});
+    },
     onFocusIssue(item) {
       let focusXy = Array.isArray(item.locationMm) ? item.locationMm : null;
       const scene = getActivePcbScene();
@@ -1225,7 +1331,7 @@ function applyPayload(data, title = 'AI 改板助手', opts = false) {
   state.payload = data;
   state.stage = (data.afterAnalysis||data.afterPcbScene) && !data.repair?.rolledBack ? 'after' : 'before';
   state.activeZ = null;
-  state.focusPoint = null;
+  state.focusPoint = state.layoutFocus = null;
   state.selectedPrim = null;
   state.rulerPoints = [];
   $('btnClearRuler').classList.add('hidden');
@@ -1260,6 +1366,7 @@ function applyPayload(data, title = 'AI 改板助手', opts = false) {
   renderSliceStrip();
   renderVerdict();
   renderEcoList();
+  if (data.layoutReview) activateSubTab('eco');
   renderSelectedProps();
   renderCad(true);
   if (data.selection?.length)studio.setSelection(data.selection.map(o=>o.id));
@@ -1328,7 +1435,7 @@ let scenarioRun;
 function loadingBoard(loading) {
   state.loading = loading;
   page.sync();
-  $('btnRunAgent').disabled = loading || !state.payload;
+  $('btnRunAgent').disabled = loading;
   $('btnOpenCustomModal').disabled = $('btnEditPaths').disabled = loading;
 }
 async function runScenarioById(id) {
@@ -1344,7 +1451,7 @@ async function runScenarioById(id) {
     state.activeScenarioId = id;
     studio.showTree(false);
     syncContextForScenario(id);revisionUI.hide();
-    $('chatStream').replaceChildren();
+    clearConversation(); $('chatStream').replaceChildren();
     document.querySelectorAll('#quickShowcaseBar .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.scId === id));
     applyPayload(data, sc?.title || id);
   } catch (err) {
@@ -1446,7 +1553,7 @@ $('btnReadEdaCtx').addEventListener('click', async () => {
     const data=await postJson('/api/run-agent',{...ctx,provider:'mock',task:'只读查看选区',readOnly:true});
     state.activeContext=ctx;state.activeScenarioId=null;$('scenarioSelect').value='';
     $('ctxSummary').textContent=ctx.label;
-    $('chatStream').replaceChildren();
+    clearConversation(); $('chatStream').replaceChildren();
     revisionUI.start(data);studio.showTree(false);applyPayload(data,'已绑定嘉立创画布');
   } catch (err) {
     showToast(err.message);
@@ -1454,7 +1561,7 @@ $('btnReadEdaCtx').addEventListener('click', async () => {
 });
 
 const models = setupModels(postJson, showToast);
-document.querySelectorAll('.prompt-chip').forEach((btn) => {
+document.querySelectorAll('.prompt-chip:not(#layoutOpen)').forEach((btn) => {
   btn.onclick = () => {
     if(btn.id==='moveSelected'){
       const c=getActivePcbScene()?.components?.filter(x=>studio.ids().includes(x.id));
@@ -1467,11 +1574,54 @@ document.querySelectorAll('.prompt-chip').forEach((btn) => {
     $('agentTask').focus();
   };
 });
+const engineeringInput = setupEngineering($('engOptions'));
+const layoutDialog = $('layoutSettings');
+const layoutForm = $('layoutForm');
+$('layoutOpen').onclick = () => {
+  $('layoutRun').disabled = !state.activeContext?.newProjectDir;
+  layoutForm.querySelector('[role=alert]').hidden = true;
+  layoutDialog.showModal();
+};
+$('layoutCancel').onclick = () => layoutDialog.close();
+layoutForm.onsubmit = async event => {
+  event.preventDefault();
+  const layoutProfile = Object.fromEntries(new FormData(layoutForm));
+  layoutProfile.powerNets = layoutProfile.powerNets.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+  for (const key of ['decouplingMm','crystalMm','esdMm','powerWidthMm']) layoutProfile[key] = Number(layoutProfile[key]);
+  const sample = event.submitter?.value === 'example';
+  if (!sample && $('layoutRun').disabled) return;
+  const alert = layoutForm.querySelector('[role=alert]');
+  if (layoutProfile.powerNets.some(n => n.length > 80 || /^(?:[ADP]?GND|[AD]?VSS|0V)$/i.test(n)) || layoutProfile.powerNets.length > 32) {
+    alert.textContent = '请最多补充 32 个电源网，每个名称不超过 80 字，不能包含地网。';
+    alert.hidden = false;
+    return;
+  }
+  let engineering;
+  try { engineering = await engineeringInput(); }
+  catch (error) { alert.textContent=error.message; alert.hidden=false; return; }
+  layoutDialog.close();
+  await sendMessage({engineering,task:sample?'电赛审板 · 四层 MCU 样板':'电赛审板 · 当前板',layoutProfile,sample});
+};
+
 const sendMessage = setupComposer({
   input: $('agentTask'), send: $('btnRunAgent'), stop: $('btnStopAgent'), toast: showToast,
-  lock: [$('scenarioSelect'), $('btnReadEdaCtx'), $('btnEditPaths'), $('btnOpenCustomModal')],
-  submit: (task, signal) => page.track(async () => {
-    const ctx = state.activeContext;
+  lock: [$('layoutOpen'), $('scenarioSelect'), $('btnReadEdaCtx'), $('btnEditPaths'), $('btnOpenCustomModal')],
+  submit: (task, signal, request) => page.track(async () => {
+    const help = !request && !state.confirmed && localHelpCard(task);
+    if (help) {
+      studio.showTree(false);
+      appendUserMessage(task);
+      const stream = $('chatStream');
+      stream.append(help);
+      stream.scrollTop = stream.scrollHeight;
+      return;
+    }
+    if ((!state.payload && !request?.sample) || !state.status) throw Error('请先选择示例或打开本地工程');
+    const previous = state.activeContext;
+    const sample = request?.sample;
+    const project = state.status.repoRoot+'/benchmarks/complex-mcu';
+    const ctx = sample ? {preset:'complex-mcu',label:'电赛审板 · 四层 MCU 样板',newProjectDir:project,
+      oldPath:project,stlPath:project+'/housing.stl',rulesPath:project+'/rules.json'} : previous;
     if (ctx.stlPath && (!ctx.oldPath || !(ctx.rulesPath || ctx.rulesJson))) {
       throw new Error('请补全旧板与检查规则，或清空外壳路径后只读看板');
     }
@@ -1481,14 +1631,16 @@ const sendMessage = setupComposer({
     pending.className = 'live-progress';
     const liveHead = document.createElement('div');
     liveHead.className = 'live-head';
-    liveHead.textContent = 'AI 正在查看工程并逐步核验…';
+    liveHead.textContent = request ? '正在本地核对图页…' : 'AI 正在查看工程并逐步核验…';
     const liveList = document.createElement('div');
     pending.append(liveHead, liveList);
+    const streamText = liveAnswer(pending);
     $('chatStream').append(pending);
     $('chatStream').scrollTop = $('chatStream').scrollHeight;
     const stepRows = new Map();
     const onStepProgress = (msg, info) => {
       liveHead.textContent = msg;
+      if (streamText(info)) return;
       if (info && liveList) {
         const key = `${info.step ?? 0}:${info.tool || 'step'}`;
         let row = stepRows.get(key);
@@ -1515,13 +1667,25 @@ const sendMessage = setupComposer({
     const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|加粗|线宽|改宽|拓宽|生成.*方案|修改方案|修复方案|改板方案|槽孔|widen|repair|inset|trim|move/i.test(task);
     try {
       const data = await postJson('/api/run-agent', {
-        ...ctx, task, ...(state.confirmed||models.config()), selectedIds:studio.ids(), allowSketch:true,...wireRequest,
-        expectedSha256:state.confirmed?.expectedSha256??ctx.expectedSha256??state.payload?.beforeAnalysis?.result?.candidate?.source_sha256??state.payload?.ledger?.inputs?.candidateSha256,
-        readOnly: !state.confirmed && (wantsReadOnly || !wantsEdit),
-        runLiveDrc: !!state.confirmed || $('agentLiveDrc').checked,
+        ...ctx, task, selectedIds:sample?[]:studio.ids(),
+        ...(request ? {provider:'mock',engineering:request.engineering,layoutProfile:request.layoutProfile,reviewPower:request.reviewPower,readOnly:true}
+          : {...(state.confirmed||models.config()),allowSketch:true,...wireRequest,
+            readOnly:!state.confirmed && (wantsReadOnly || !wantsEdit),runLiveDrc:!!state.confirmed || $('agentLiveDrc').checked}),
+        expectedSha256:sample?undefined:request?.expectedSha256??state.confirmed?.expectedSha256??ctx.expectedSha256??state.payload?.beforeAnalysis?.result?.candidate?.source_sha256??state.payload?.ledger?.inputs?.candidateSha256,
       }, signal, onStepProgress);
       signal.throwIfAborted();
-      applyPayload(data, state.confirmed?'画板修改':data.modelInfo?.provider === 'mock' ? '内置免配演示' : data.modelInfo?.model);
+      if (previous !== state.activeContext) throw Error('画板已切换，未覆盖当前视图');
+      if (sample) {
+        state.activeContext = ctx;
+        $('ctxSummary').textContent = ctx.label;
+        state.activeScenarioId = null;
+        $('scenarioSelect').value = '';
+        document.querySelectorAll('.chip-btn.active').forEach(el => el.classList.remove('active'));
+        clearConversation(); $('chatStream').replaceChildren();
+        revisionUI.start(data);
+      }
+      applyPayload(data, request ? (request.reviewPower?'电源线预检':'电赛审板') :
+        state.confirmed?'画板修改':data.modelInfo?.provider === 'mock' ? '内置免配演示' : data.modelInfo?.model);
     } catch (err) {
       if (!signal.aborted) {
         $('chatStream').append(errorCard(err, { title: 'AI 助手 · 执行报错' }));
@@ -1590,8 +1754,8 @@ $('wireSettings').onclose=async()=>{
   if($('wireSettings').returnValue!=='plan'||$('btnRunAgent').disabled)return;
   const copperMode=$('copperMode').value;
   wireRequest={copperMode,widthMm:$('wireWidth').valueAsNumber};
-  $('agentTask').value={track:'为选中的两个同网焊盘布线',pair:'为选中的四个焊盘规划平行等长布线',fill:'预览选中焊盘的实心铜区布线'}[copperMode];
-  try{await sendMessage()}finally{wireRequest=null}
+  const message={track:'为选中的两个同网焊盘布线',pair:'为选中的四个焊盘规划平行等长布线',fill:'预览选中焊盘的实心铜区布线'}[copperMode];
+  try{await sendMessage(undefined, message)}finally{wireRequest=null}
 };
 $('agentForm').onsubmit = (event) => { event.preventDefault(); sendMessage(); };
 
@@ -1867,7 +2031,7 @@ async function openCustom(checkFit) {
     if (ctx.newProjectDir === state.status.repoRoot + '/benchmarks/complex-mcu') ctx.preset = 'complex-mcu';
     state.activeContext = ctx;
     $('ctxSummary').textContent = ctx.label;
-    $('chatStream').replaceChildren();
+    clearConversation(); $('chatStream').replaceChildren();
     state.activeScenarioId = null;
     $('scenarioSelect').value = '';
     document.querySelectorAll('.chip-btn.active').forEach((el) => el.classList.remove('active'));

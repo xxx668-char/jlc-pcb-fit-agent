@@ -124,7 +124,11 @@ function run(command, prompt, { provider, spawnImpl, timeoutMs, env, cwd, signal
     const abort = () => finish(cancelled(), true);
     const failed = err => finish(err.code === 'ENOENT' ? missing(provider) : failure(provider, ''));
     try {
-      const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN)$/i.test(key)));
+      const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|BASE_URL)$/i.test(key)));
+      if (provider === 'codex-cli' && cwd) {
+        childEnv.CODEX_SQLITE_HOME = cwd;
+        childEnv.CODEX_LOG_DIR = cwd;
+      }
       child = spawnImpl(command.bin, command.args, {
         windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'], cwd, env: childEnv,
         windowsVerbatimArguments: command.windowsVerbatimArguments,

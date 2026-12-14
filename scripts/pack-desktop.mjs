@@ -4,10 +4,12 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const dist = path.join(root, 'dist-desktop');
 const product = 'JLC-PCB-Fit-Agent';
-const target = path.join(dist, product + '-win32-x64');
 const exe = product + '.exe';
 const readPackage = async dir => JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
 const { name, version, type, main, dependencies } = await readPackage(root);
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Invalid desktop release version');
+// Side-by-side minor releases keep any earlier desktop and its workspace open.
+const target = path.join(dist, product + '-win32-x64-v' + version);
 
 async function checkPath(file) {
   if (path.relative(file, await realpath(file))) throw new Error('Unexpected path link: ' + file);
@@ -64,7 +66,7 @@ async function build(stage) {
   await mkdir(app);
   await writeFile(path.join(app, 'package.json'), JSON.stringify({ name, version, type, main, dependencies }, null, 2) + '\n');
   const files = ['desktop', 'packages', 'scripts/runtime-status.mjs', 'benchmarks', 'skills',
-    'assets/3d-models/manifest.json', 'docs/USER_GUIDE.md', '.env.example', 'LICENSE'];
+    'assets/3d-models/manifest.json', 'docs/USER_GUIDE.md', 'docs/LAYOUT_REVIEW.md', 'docs/JOINT_REVIEW.md', '.env.example', 'LICENSE'];
   for (const file of files) {
     await copy(path.join(root, file), path.join(app, file), (relative, base) =>
       ['.env', 'node_modules', '.cache', '.vite'].includes(base) ||
@@ -117,6 +119,10 @@ try {
     fileCount++;
   }
   await publish(stage);
+  const marker = path.join(dist, 'active.txt');
+  const next = stage + '-active';
+  await writeFile(next,path.basename(target)+'\r\n',{flag:'wx'});
+  await rename(next,marker);
   console.log(JSON.stringify({ exePath: path.join(target, exe), fileCount, totalMB: +(bytes / 1e6).toFixed(2), dependencyCount }));
 } catch (error) {
   if ((await readdir(dist)).includes(path.basename(stage))) await removeBuild(stage);

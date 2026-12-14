@@ -43,11 +43,16 @@ export async function extensionStatus(dir = path.join(root, 'extension')) {
 export async function localModelStatus(modelPath = path.join(root, 'tmp/local-model/qwen.gguf'), request = fetch) {
   const { baseUrl, defaultModel } = PROVIDERS['local-qwen'];
   const disabled = reason => ({ enabled: false, baseUrl, message: '本地模型未启用 · ' + reason });
-  if (!(await stat(modelPath).catch(() => null))?.isFile()) return disabled('缺少 tmp/local-model/qwen.gguf');
+  const available = new Set();
+  if ((await stat(modelPath).catch(() => null))?.isFile()) available.add(defaultModel);
+  if (path.basename(modelPath)==='qwen.gguf' &&
+      (await stat(path.join(path.dirname(modelPath),'qwen-1.5b.gguf')).catch(()=>null))?.isFile())
+    available.add('Qwen2.5-1.5B-Instruct-Q4_K_M');
+  if (!available.size) return disabled('缺少 tmp/local-model/qwen.gguf 或 qwen-1.5b.gguf');
   try {
     const res = await request(baseUrl + '/models', { signal: AbortSignal.timeout(1000), redirect: 'error' });
-    if (res.ok && (await res.json()).data?.some(m => m.id === defaultModel))
-      return { enabled: true, baseUrl, message: '本机 Qwen 已就绪 · ' + baseUrl };
+    const model = res.ok && (await res.json()).data?.find(m => available.has(m.id));
+    if (model) return { enabled: true, baseUrl, model:model.id, message: '本机 Qwen 已就绪 · ' + model.id };
   } catch { /* An absent or incompatible local service is optional. */ }
   return disabled('4184 未返回预期 Qwen 模型，请单独运行 npm run model:local');
 }

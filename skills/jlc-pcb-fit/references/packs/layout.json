@@ -1,0 +1,46 @@
+[
+  {
+    "id": "LAYOUT_CAP",
+    "pattern": "电赛审板|去耦|旁路电容|供电脚",
+    "title": "供电脚附近的去耦电容需要核对",
+    "advice": "点击焊盘对核对位置、容值和回流路径。没有匹配时先检查位号及电源网名称。",
+    "check": "核对两端的完整电源网名及地网名。异面电容还要核对过孔。",
+    "source": "packages/core-geometry/src/layout-review.js",
+    "category": "electrical",
+    "severity": "info",
+    "rootCause": "电容必须有两个焊盘，电源与地均和芯片匹配。孤立地或不同大小写的网络会被排除。"
+  },
+  {
+    "id": "LAYOUT_XTAL",
+    "pattern": "晶振|时钟网|振荡器",
+    "title": "晶振信号未能唯一配对",
+    "advice": "查看两个端点的焊盘、走线以及邻近信号，结合芯片资料复核。",
+    "check": "确认两条信号都连向同一颗芯片。焊盘中心距不能替代布线长度。",
+    "source": "packages/core-geometry/src/layout-review.js",
+    "category": "electrical",
+    "severity": "info",
+    "rootCause": "串联器件、仅共用单网或多个候选芯片会造成配对不确定。"
+  },
+  {
+    "id": "LAYOUT_ESD",
+    "pattern": "接口保护|静电保护|ESD|TVS",
+    "title": "保护器件的匹配证据不足",
+    "advice": "核对接口原理图、保护器件型号和接地回路。不要据此断言缺件。",
+    "check": "逐根核对信号网和回流连接。芯片内置保护或分段命名需要人工确认。",
+    "source": "packages/core-geometry/src/layout-review.js",
+    "category": "electrical",
+    "severity": "info",
+    "rootCause": "普通二极管位号不证明器件功能。仅按明确的型号或保护位号和网络关系筛查。"
+  },
+  {
+    "id": "LAYOUT_POWER",
+    "pattern": "电源线宽|电源网方案|预检加粗|目标电源网",
+    "title": "电源线宽未达到当前偏好",
+    "advice": "先核对负载和铜厚，再单独预检这条网络。受限线段保留原宽。",
+    "check": "查看跳过的图元和净距，确认前核对目标网络。修改后复核副本和真实 DRC。",
+    "source": "packages/ui-dashboard/src/proposals.js",
+    "category": "electrical",
+    "severity": "info",
+    "rootCause": "筛查目标值不是额定载流能力，且同名异网、异网铜箔或板边净距都可能阻止加粗。"
+  }
+]

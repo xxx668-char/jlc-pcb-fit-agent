@@ -71,6 +71,10 @@ test('模型文件缺失、端口离线、错误响应均降级，仅接受预�
   const models = id => async () => Response.json({ data:[{id}] });
   assert.equal((await localModelStatus(file,models('unknown'))).enabled,false);
   assert.equal((await localModelStatus(file,models('Qwen2.5-0.5B-Instruct-Q4_K_M'))).enabled,true);
+  const large = 'Qwen2.5-1.5B-Instruct-Q4_K_M';
+  assert.equal((await localModelStatus(file,models(large))).enabled,false);
+  await writeFile(path.join(dir,'qwen-1.5b.gguf'),'fixture');
+  assert.equal((await localModelStatus(file,models(large))).model,large);
 });
 
 test('工作台明确提示占用和无效端口，支持指定空闲端口', async t => {

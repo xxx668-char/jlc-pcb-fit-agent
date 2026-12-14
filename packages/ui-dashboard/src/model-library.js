@@ -78,14 +78,35 @@ export async function lookupModel(query, local = process.env.JLC_3D_LIBRARY_DIR)
 }
 
 // Only vertices and faces are decoded. Never resolve material or texture references.
-export function objMesh(bytes) {
+// Only numeric diffuse colours are consumed. Ignore mtllib paths, textures,
+// shaders and other external data referenced by an untrusted export.
+export function readDiffuse(text) {
+  const palette = new Map();
+  let name;
+  for (const line of text.split(/\r?\n/)) {
+    const [tag,...args] = line.trim().split(/\s+/);
+    if (tag==='newmtl') name = args.join(' ');
+    if (tag!=='Kd' || !name || palette.size>=8192) continue;
+    const rgb=args.slice(0,3).map(Number);
+    if (rgb.length===3 && rgb.every(v=>Number.isFinite(v) && v>=0 && v<=1))
+      palette.set(name,rgb.map(v=>Math.round(v*255)));
+  }
+  return palette;
+}
+
+export function objMesh(bytes) { return coloredObj(bytes).mesh; }
+export function coloredObj(bytes,palette=new Map()) {
   if (bytes.length > max) throw Error('OBJ 超过 24 MB');
   const verts = [],
     out = [];
-  for (const match of bytes.toString('utf8').matchAll(/^[ \t]*([vf])\s+([^#\r\n]+)/gm)) {
+  const colors = [], used = new Set();
+  let material;
+  for (const match of bytes.toString('utf8').matchAll(/^[ \t]*(v|f|usemtl)[ \t]+([^#\r\n]+)/gm)) {
     if (match[2].length > 65536) throw Error('OBJ 行过长');
     const args = match[2].trim().split(/\s+/);
-    if (match[1] === 'v') {
+    if (match[1] === 'usemtl') {
+      material = palette.get(args.join(' '));
+    } else if (match[1] === 'v') {
       const v = args.slice(0, 3).map(Number);
       if (
         v.length !== 3 ||
@@ -104,9 +125,15 @@ export function objMesh(bytes) {
       for (let i = 2; i < face.length; i++) {
         if (out.length >= 9000000) throw Error('OBJ 超过 100 万面');
         out.push(...face[0], ...face[i - 1], ...face[i]);
+        if (palette.size) {
+          const rgb = material ?? [135,150,158];
+          if (material) used.add(material);
+          colors.push(...rgb,...rgb,...rgb);
+        }
       }
     }
   }
   if (!out.length) throw Error('没有可读取的 OBJ 三角面');
-  return Buffer.from(new Float32Array(out).buffer);
+  return {mesh:Buffer.from(new Float32Array(out).buffer),
+    colors:used.size ? Buffer.from(colors) : null,materials:used.size};
 }

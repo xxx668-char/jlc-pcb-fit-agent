@@ -21,7 +21,7 @@ export function readPageState({ ready, busy, view, scenarioId, data, scene, resu
   const boardSha256 = typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash) ? hash : null;
   const id = typeof scenarioId === 'string' && Object.hasOwn(scenarios, scenarioId) ? scenarioId : null;
   return {
-    version: '1.4.0', ready: !!ready, busy: !!busy,
+    version: '1.5.0', ready: !!ready, busy: !!busy,
     view: oneOf(view, ['workbench','benchmark','copilot','offline']), scenarioId: id,
     label: id ? scenarios[id] : boardSha256 ? '本地工程' : '', boardSha256,
     stage: after ? 'after' : 'before', activeLayer: layerName(activeLayer) ? activeLayer : null,

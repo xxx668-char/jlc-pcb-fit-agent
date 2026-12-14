@@ -41,6 +41,12 @@ test('Local Qwen inference and live DRC', { timeout: 360000 }, async (t) => {
       .split('\n')
       .map((line) => JSON.parse(line));
     const result = records.at(-1).result;
+    const chunks = records.map(row=>row.progress).filter(p=>p?.phase==='delta').map(p=>p.text);
+    if (extra.task.includes('选中安装孔')) {
+      console.log('Qwen answer chunks',chunks.length);
+      assert.ok(chunks.length>0);
+      assert.equal(chunks.join('').trim(),result.assistantMessage.trim());
+    }
     console.log(
       result?.modelInfo,
       records.map((e) => e.progress?.tool).filter(Boolean),
@@ -74,6 +80,17 @@ test('Local Qwen inference and live DRC', { timeout: 360000 }, async (t) => {
     assert.equal(data.sourceUnchanged, true);
     assert.equal(data.repairId, null);
   });
+  await t.test('Local inference ranks crystal evidence without writing a board',async()=>{
+    const newProjectDir = path.resolve('benchmarks/complex-mcu');
+    const file = path.join(newProjectDir,'pcb/PCB1.epcb2');
+    const original = await readFile(file);
+    const out = await post({newProjectDir,readOnly:true,task:'请检查晶振，晶振到芯片的距离是多少？'});
+    assert.equal(local.decisions.at(-1),'layout:crystal');
+    assert.equal(out.layoutReview.byCategory.crystal,2);
+    assert.match(out.assistantMessage,/Y1\.1.*U1\.7.*4\.96009 mm/);
+    assert.equal(out.repairId,null);
+    assert.deepEqual(await readFile(file),original);
+  });
   await t.test('Real intent classification triggers a gated live repair', async () => {
     const result = await post({
       task: '右边内缩 0.25 mm',
@@ -82,7 +99,7 @@ test('Local Qwen inference and live DRC', { timeout: 360000 }, async (t) => {
       rulesPath: path.join(pro, 'fixed.json'),
       runLiveDrc: true,
     });
-    assert.deepEqual(local.decisions, ['trim']);
+    assert.deepEqual(local.decisions, ['layout:crystal','trim']);
     console.log('Native checks',JSON.stringify({status:result.finalStatus,reason:result.repair?.reason,
       failedGates:result.repair?.failedGates,checks:result.repair?.gates,advice:result.guidance}).slice(-2200));
     assert.equal(result.finalStatus, 'repaired', result.summary);

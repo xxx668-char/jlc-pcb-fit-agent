@@ -1,5 +1,6 @@
+import manifest from '../extension.json' with { type: 'json' };
 import {installReadState} from '../../packages/ui-dashboard/public/read-state.js';
-import { dimensions, postJson, setupModels, setupComposer, plain, verdict, issueName, targetFor, resultCard, errorCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
+import { setupEngineering, liveAnswer, dimensions, postJson, setupModels, setupComposer, localHelpCard, plain, verdict, issueName, targetFor, resultCard, errorCard } from '../../packages/ui-dashboard/public/assistant-ui.js';
 const statusText = (status) => ({ pass: '通过', fail: '未通过', unknown: '待复核' })[status] ?? '未检查';
 import { analyze } from '../../packages/core-geometry/src/acceptance.js';
 import { loadFile, loadFolder } from '../../packages/core-geometry/src/inputs.js';
@@ -8,7 +9,7 @@ import { countDrcViolations } from '../../packages/eda-bridge/src/drc.js';
 import { buildViolationMarkers } from '../../packages/eda-bridge/src/markers.js';
 
 const $ = (id) => document.getElementById(id);
-const edaHost = () => globalThis.eda || null;
+const edaHost = () => typeof eda === 'undefined' ? globalThis.eda || null : eda;
 
 const state = {
   oldBoards: [],
@@ -688,10 +689,10 @@ function serviceBase() {
   }
   return url.origin;
 }
-async function copilotRequest(endpoint) {
-  const url = serviceBase() + endpoint;
+async function copilotRequest(endpoint, base = serviceBase()) {
+  const url = base + endpoint;
   try {
-    return await (await fetch(url)).json();
+    return await (await fetch(url, {redirect:'error',signal:AbortSignal.timeout(12000)})).json();
   } catch (err) {
     const host = edaHost();
     if (!host?.sys_ClientUrl?.request) throw err;
@@ -827,6 +828,21 @@ function renderCopilotResult(data, scenarioId = null) {
       snapshot.check();
       if(copilotState.lastPayload===data)renderCopilotResult(result);
     },
+    onLayoutFocus: edaHost() ? async row => {
+      const shot = canvas.snapshot();
+      if (!shot.binding || shot.binding.expectedSha256 !== data.layoutReview.sourceSha256)
+        throw Error('请重新绑定当前图页并审板');
+      const {binding} = await post('/api/studio/bind',shot.binding);
+      shot.check();
+      if (copilotState.lastPayload !== data || binding.expectedSha256 !== data.layoutReview.sourceSha256 ||
+          binding.pcbUuid !== shot.binding.pcbUuid || binding.projectUuid !== shot.binding.projectUuid)
+        throw Error('图页已变化，请重新审板');
+      // A footprint pad is a child. The editor selects its parent component.
+      const primitiveIds = row.anchors.map(a => a.kind === 'pad'
+        ? scene.pads.find(p => p.id===a.id)?.componentId : a.id);
+      if (primitiveIds.some(id=>!id)) throw Error('未找到可选中的图元');
+      await selectOnLiveCanvas({primitiveIds:[...new Set(primitiveIds)]});
+    } : undefined,
     toast, locate: selectOnLiveCanvas, saveOutputFile });
   const checks = document.createElement('div');
   checks.className = 'check-strip';
@@ -858,13 +874,26 @@ function renderCopilotResult(data, scenarioId = null) {
 async function pingCopilotServer() {
   const txt = $('serverStatusText');
   try {
-    const [st, pv, sc] = await Promise.all([
-      copilotRequest('/api/status'),
+    const initial = serviceBase();
+    let st = await copilotRequest('/api/status').catch(() => null);
+    // A previous desktop may still be serving the default port. Probe only
+    // known loopback addresses. No paths, selections or model keys in probes.
+    if (edaHost() && initial === 'http://127.0.0.1:4173' && st?.version !== manifest.version) {
+      const alt = 'http://127.0.0.1:4174';
+      const other = await copilotRequest('/api/status', alt).catch(() => null);
+      if (serviceBase() !== initial) return;
+      if (other?.ok && other.fitAgentReady && other.project === 'JLC-PCB-Fit-Agent' && other.version === manifest.version) {
+        $('agentServerUrl').value = alt;
+        st = other;
+      }
+    }
+    if (!st?.ok || st.project !== 'JLC-PCB-Fit-Agent') throw Error('无法确认服务');
+    const [pv, sc] = await Promise.all([
       copilotRequest('/api/providers'),
       copilotRequest('/api/scenarios'),
     ]);
     copilotState.connected = Boolean(st?.ok);
-    txt.textContent = '已连接本地服务 · 连接设置';
+    txt.textContent = st.version === manifest.version ? '已连接本地服务 · 连接设置' : '桌面端 v' + st.version + ' · 建议更新至 ' + manifest.version;
     txt.title = ['工作台 v' + st.version, st.localModel?.message, st.extension?.message, st.extension?.guidance].filter(Boolean).join('\n');
     if ($('localNote') && st.localModel) $('localNote').textContent = st.localModel.message;
     models.setProviders(pv.providers);
@@ -874,7 +903,7 @@ async function pingCopilotServer() {
     copilotState.baseUrl = serviceBase();
   } catch {
     copilotState.connected = false;
-    txt.textContent = '未连接到本地服务（请先在终端运行 npm run ui:start，或切换至「本地检查与孔位设置」模式）';
+    txt.textContent = '未连接 · 请启动桌面端，再点测试连接';
   }
 }
 
@@ -914,27 +943,47 @@ $('movePart').onclick=async()=>{
     input.oninput();input.focus();input.setSelectionRange(input.value.indexOf('(')+1,input.value.indexOf(')'));
   }catch(e){toast(e.message)}
 };
-$('btnRunCopilotAgent').onclick = setupComposer({
+const sendCopilot = setupComposer({
   input: $('copilotTask'), send: $('btnRunCopilotAgent'), stop: $('btnStopAgent'), toast,
-  lock: [$('btnRunCopilotScenario'), $('agentServerUrl'), $('bindCanvas'), $('releaseCanvas'), ...canvas.paths.map($)],
-  submit: (task, signal) => page.track(async () => {
+  lock: [$('reviewLayout'), $('btnRunCopilotScenario'), $('agentServerUrl'), $('bindCanvas'), $('releaseCanvas'), ...canvas.paths.map($)],
+  submit: (task, signal, request) => page.track(async () => {
+    const help = !request && localHelpCard(task);
+    if (help) {
+      const output = $('copilotOutput');
+      output.querySelectorAll('.empty-msg,.assistant-help').forEach(el => el.remove());
+      output.prepend(help);
+      output.scrollTop = 0;
+      help.scrollIntoView({block:'nearest'});
+      return;
+    }
     const snapshot=canvas.snapshot();
+    const pending = document.createElement('div');
+    pending.className = 'live-progress';
+    pending.textContent = task;
+    $('copilotVerdict').textContent = '正在读取…';
+    $('copilotOutput').prepend(pending);
+    const streamText = liveAnswer(pending);
     const wantsReadOnly = /只读|不要修改|别改|不改|仅检查|只检查|查找问题|只看/i.test(task);
     const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|repair|inset|trim|move/i.test(task);
     try {
       const data = await postJson(serviceBase()+'/api/run-agent', {
         binding:snapshot.binding,
-        allowSketch:true,
-        readOnly:!$('copilotStlPath').value.trim() || wantsReadOnly || !wantsEdit,
-        task, ...models.config(), oldPath: $('copilotOldPath').value.trim(),
+        ...(request?.layout ? {provider:'mock',engineering:request.engineering,layoutProfile:{},readOnly:true,runLiveDrc:false}
+          : {...models.config(),allowSketch:true,runLiveDrc:$('copilotDrc').checked,
+            readOnly:!$('copilotStlPath').value.trim() || wantsReadOnly || !wantsEdit}),
+        task, oldPath: $('copilotOldPath').value.trim(),
         newProjectDir: $('copilotNewDir').value.trim(), stlPath: $('copilotStlPath').value.trim(),
-        rulesPath: $('copilotRulesPath').value.trim(), runLiveDrc: $('copilotDrc').checked,
-      }, signal, msg=>$('copilotVerdict').textContent=msg);
+        rulesPath: $('copilotRulesPath').value.trim(),
+      }, signal, (msg,info) => {
+        $('copilotVerdict').textContent=msg;
+        streamText(info);
+      });
       signal.throwIfAborted();
       snapshot.check();
       renderCopilotResult(data);
     } catch (err) {
-      if (!signal.aborted) {
+      if (signal.aborted) $('copilotVerdict').textContent = '已停止';
+      else {
         $('copilotOutput').replaceChildren(errorCard(err, { title: 'AI 助手 · 执行报错' }));
         $('copilotVerdict').textContent = '出错';
         $('copilotVerdict').className = 'pill fail';
@@ -942,9 +991,30 @@ $('btnRunCopilotAgent').onclick = setupComposer({
         toast('执行遇到错误，已在下方说明原因');
       }
       throw err;
-    }
+    } finally { pending.remove(); }
   }),
 });
+
+$('btnRunCopilotAgent').onclick = () => sendCopilot();
+const engineeringInput = setupEngineering($('engOptions'));
+$('reviewLayout').onclick = async () => {
+  try { await sendCopilot({task:'只读电赛审板',layout:true,engineering:await engineeringInput()}); }
+  catch (e) { toast(e.message); }
+};
+
+// In-process health check only. Never accept commands, read a draft or
+// transmit settings, file names or board content through the message bus.
+const bus = edaHost()?.sys_MessageBus;
+if (bus?.subscribe) {
+  const listener = bus.subscribe('fit.panel.query', () => {
+    bus.publish('fit.panel.status', {
+      version:manifest.version, ready:copilotState.ready, connected:copilotState.connected,
+      bound:!!canvas.boardSha(), boardSha:canvas.boardSha() ?? null, selected:canvas.selected().length,
+      port:copilotState.baseUrl ? new URL(copilotState.baseUrl).port : null,
+    });
+  });
+  window.addEventListener('pagehide', () => listener?.cancel?.(), {once:true});
+}
 
 page.track(async () => {
   await Promise.all([refreshCanvasContext(), pingCopilotServer()]);
