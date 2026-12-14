@@ -26,7 +26,7 @@
         </div>
         <div>
           <div class="brand-title">AI 改板助手</div>
-          <div class="brand-sub">嘉立创 EDA 专业版 · v1.4</div>
+          <div id="brandSub" class="brand-sub">嘉立创 EDA 专业版 · v1.4</div>
         </div>
       </div>
 
@@ -377,14 +377,16 @@
           <span>旧板路径（对比时填写）</span>
           <div class="input-with-pick">
             <input id="customOldPath" class="input" type="text" value="" />
-            <button type="button" class="icon-btn pick-btn" data-pick-target="customOldPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip">选文件</button>
+            <button type="button" class="icon-btn pick-btn" data-pick-target="customOldPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip" data-pick-kind="pcb">选文件</button>
+            <button type="button" class="icon-btn pick-dir-btn hidden" data-pick-dir-target="customOldPath">选目录</button>
           </div>
         </label>
         <label>
           <span>要查看的 PCB（工程目录、.eprj3、.epcb2 或 Altium .PcbDoc）</span>
           <div class="input-with-pick">
             <input id="customNewPath" class="input" type="text" value="" required />
-            <button type="button" class="icon-btn pick-btn" data-pick-target="customNewPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip">选文件</button>
+            <button type="button" class="icon-btn pick-btn" data-pick-target="customNewPath" data-pick-accept=".pcbdoc,.epcb2,.epro2,.zip" data-pick-kind="pcb">选文件</button>
+            <button type="button" class="icon-btn pick-dir-btn hidden" data-pick-dir-target="customNewPath">选目录</button>
           </div>
         </label>
         <div class="form-row-2">
@@ -392,14 +394,14 @@
             <span>外壳 STL 路径</span>
             <div class="input-with-pick">
               <input id="customStlPath" class="input" type="text" value="" />
-              <button type="button" class="icon-btn pick-btn" data-pick-target="customStlPath" data-pick-accept=".stl">选文件</button>
+              <button type="button" class="icon-btn pick-btn" data-pick-target="customStlPath" data-pick-accept=".stl" data-pick-kind="stl">选文件</button>
             </div>
           </label>
           <label>
             <span>检查规则路径（JSON）</span>
             <div class="input-with-pick">
               <input id="customRulesPath" class="input" type="text" value="" />
-              <button type="button" class="icon-btn pick-btn" data-pick-target="customRulesPath" data-pick-accept=".json">选文件</button>
+              <button type="button" class="icon-btn pick-btn" data-pick-target="customRulesPath" data-pick-accept=".json" data-pick-kind="rules">选文件</button>
             </div>
           </label>
         </div>

@@ -8,7 +8,7 @@ const extensions = new Set(['.epcb2', '.epro2', '.zip', '.pcbdoc', '.stl', '.ste
 const invalid = (message, status = 400) => Object.assign(new Error(message), { status });
 const round3 = value => round(value, 3);
 
-export async function saveUploadedFile({ filename, bytes, uploadRoot, repoRoot, maxBytes = 48 * 1024 * 1024 } = {}) {
+export async function saveUploadedFile({ filename, bytes, uploadRoot, repoRoot, workRoot, maxBytes = 48 * 1024 * 1024 } = {}) {
   if (typeof filename !== 'string' || !filename.trim() || /[\\/:<>"|?*\x00-\x1f\x7f-\x9f]|\.\./.test(filename)) {
     throw invalid('请提供不含路径的有效文件名');
   }
@@ -20,13 +20,14 @@ export async function saveUploadedFile({ filename, bytes, uploadRoot, repoRoot, 
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw invalid('上传内容必须为非空二进制文件');
   if (bytes.length > maxBytes) throw invalid('上传文件超过大小限制', 413);
 
-  const tmp = path.join(await resolvedPath(repoRoot), 'tmp');
+  const tmp = workRoot ? path.resolve(workRoot) : path.join(await resolvedPath(repoRoot), 'tmp');
   const root = await resolvedPath(uploadRoot);
   const relative = path.relative(tmp, root);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
-    throw invalid('上传目录必须位于仓库 tmp 内');
+    throw invalid('上传目录必须位于工作目录内');
   }
   await mkdir(root, { recursive: true });
+  if (path.relative(root, await resolvedPath(root))) throw invalid('上传目录不能包含路径链接');
   const dir = path.join(root, randomUUID().slice(0, 12));
   await mkdir(dir);
   const savedPath = path.join(dir, safeName);

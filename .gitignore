@@ -6,6 +6,7 @@ __pycache__/
 # Build & Package Outputs
 build/dist/
 dist/
+dist-desktop/
 *.eext
 extension/dist/
 extension/iframe/

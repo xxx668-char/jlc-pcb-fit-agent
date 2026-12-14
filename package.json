@@ -3,12 +3,16 @@
   "version": "1.4.0",
   "private": true,
   "type": "module",
+  "main": "desktop/main.mjs",
   "description": "AI Agent and deterministic geometry/DRC gate for JLCEDA Pro PCB revision enclosure fit verification and safe closed-loop repair",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
     "test": "node --test packages/*/test/*.test.js",
+    "test:desktop": "node --test packages/ui-dashboard/test/desktop-shell.test.js && node scripts/desktop-smoke.mjs",
+    "desktop:start": "electron desktop/main.mjs",
+    "desktop:pack": "node scripts/pack-desktop.mjs",
     "test:llm-compat": "node --test benchmarks/live-llm-compat.mjs",
     "pretest:fast-ops": "npm run ext:build",
     "test:fast-ops": "node --test benchmarks/fast-ops-e2e.mjs",
@@ -43,6 +47,7 @@
     "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
+    "electron": "^45.7.0",
     "esbuild": "^0.24.2",
     "playwright-core": "1.62.1"
   }

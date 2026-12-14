@@ -49,19 +49,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const publicDir = path.resolve(__dirname, '..', 'public');
 const benchmarksDir = path.join(repoRoot, 'benchmarks');
-const workRoot = path.join(repoRoot, 'tmp');
-const resolveAltium = input => resolveAltiumProject(input, { cacheRoot: path.join(workRoot, 'altium-imports') });
-
-async function tempRun(prefix) {
-  if (path.relative(workRoot, await resolvedPath(workRoot))) throw new Error('临时目录不能指向仓库外部');
-  await mkdir(workRoot, { recursive: true });
-  return mkdtemp(path.join(workRoot, prefix));
-}
 
 function modelClient({ provider, model, baseUrl, apiKey }) {
   return createLlmClient({ provider, model: model || undefined, baseUrl: baseUrl || undefined, apiKey: apiKey || undefined });
 }
-const cardDemoDir = process.env.PCB_CARD_DEMO || 'D:/ptu建模/work/pcb-revision-regression-demo';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -590,7 +581,7 @@ function getProviderCatalog() {
   ];
 }
 
-async function getScenarioCatalog() {
+async function getScenarioCatalog(cardDemoDir) {
   const hasExiFiles =
     (await exists(path.join(benchmarksDir, 'exi-ccw', 'board-v4.json'))) &&
     (await exists(path.join(benchmarksDir, 'exi-ccw', '6-EXI-NORMAL.stl')));
@@ -802,7 +793,7 @@ async function copperExample(fixture, runWorkDir, innerBlock = false) {
   return { copperSrc, copperCopy };
 }
 
-async function runScenario(scenarioId, repairs) {
+async function runScenario(scenarioId, { repairs, tempRun, cardDemoDir }) {
   const t0 = Date.now();
   const safetyLimits = { minCopperClearanceMm: 0.3, minEdgeClearanceMm: 0.3 };
   const proDir = path.join(benchmarksDir, 'pro-datum');
@@ -1135,8 +1126,8 @@ async function runScenario(scenarioId, repairs) {
   }
 }
 
-async function discoverEvalResults() {
-  const dirs = [path.join(benchmarksDir, 'results'), path.join(repoRoot, 'tmp')];
+async function discoverEvalResults(workRoot) {
+  const dirs = [path.join(benchmarksDir, 'results'), workRoot];
   const reports = [];
   const seen = new Set();
   for (const dir of dirs) {
@@ -1181,14 +1172,43 @@ async function resolveCanvasSession(client, requested, owned, readOnly = false) 
   return list.find(s => String(s.sessionId) === String(requested))?.sessionId;
 }
 
+export async function ensureWorkRoot(workRoot) {
+  // Check ancestors before recursive creation, then check the directory itself.
+  const parent = path.dirname(workRoot);
+  if (path.relative(parent, await resolvedPath(parent))) throw new Error('临时目录不能包含路径链接');
+  await mkdir(workRoot, { recursive: true });
+  if (path.relative(workRoot, await resolvedPath(workRoot))) throw new Error('临时目录不能包含路径链接');
+}
+
 export function createDashboardServer({
-  repairs = createRepairStore(path.join(repoRoot, 'output', 'repairs')),
-  openClient = createEdaCliClient, quietDelivery=false,
+  workRoot: configuredRoot = process.env.JLC_DATA_DIR,
+  repairs = createRepairStore(path.join(configuredRoot || repoRoot, 'output', 'repairs')),
+  openClient, quietDelivery = false,
 } = {}) {
+  const workRoot = path.resolve(configuredRoot || path.join(repoRoot, 'tmp'));
+  const cardDemoDir = process.env.PCB_CARD_DEMO || (configuredRoot
+    ? path.join(benchmarksDir, 'card-demo') : 'D:/ptu建模/work/pcb-revision-regression-demo');
+  openClient ??= () => createEdaCliClient(configuredRoot ? { tempDir: workRoot } : {});
+  const resolveAltium = input => resolveAltiumProject(input, { cacheRoot: path.join(workRoot, 'altium-imports') });
+  async function tempRun(prefix) {
+    await ensureWorkRoot(workRoot);
+    return mkdtemp(path.join(workRoot, prefix));
+  }
   const electrical = pendingEdits();
   const proposals = createProposalStore();
   const quietSessions = quietDelivery ? new Set() : null;
-  return http.createServer(async (req, res) => {
+  // A window can disappear while a repair is still verifying or rolling back.
+  // Track the handler itself, since its HTTP socket may already be closed.
+  const pending = new Set();
+  const server = http.createServer(async (req, res) => {
+    const job = serve(req, res);
+    pending.add(job);
+    try { await job; } finally { pending.delete(job); }
+  });
+  server.waitForIdle = () => Promise.allSettled(pending);
+  return server;
+
+  async function serve(req, res) {
     try {
       const origin=req.headers.origin;
       const port=req.socket.localPort;
@@ -1207,7 +1227,8 @@ export function createDashboardServer({
       const url = new URL(req.url, 'http://127.0.0.1');
 
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        const health = Promise.all([extensionStatus(), localModelStatus()]);
+        if (configuredRoot) await ensureWorkRoot(workRoot);
+        const health = Promise.all([extensionStatus(), localModelStatus(path.join(workRoot, 'local-model', 'qwen.gguf'))]);
         let eda = { available: false, connected: false, version: null, bridgeVersion: null, sessions: [] };
         try {
           const client = openClient();
@@ -1228,7 +1249,7 @@ export function createDashboardServer({
           ok: true,
           version: appVersion, extension, localModel,
           project: 'JLC-PCB-Fit-Agent',
-          repoRoot,
+          repoRoot, workRoot,
           cardDemoDir, cardDemoAvailable: await exists(path.join(cardDemoDir, 'portable-examples', 'card.json')),
           eda,
           fitAgentReady: true,
@@ -1296,19 +1317,20 @@ export function createDashboardServer({
         return sendJson(res,200,{ok:true,...await repairs.checkout(repairId)});
       }
       if (req.method === 'GET' && url.pathname === '/api/scenarios') {
-        return sendJson(res, 200, { ok: true, scenarios: await getScenarioCatalog() });
+        return sendJson(res, 200, { ok: true, scenarios: await getScenarioCatalog(cardDemoDir) });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/run-scenario') {
         const body = await readRequestBody(req);
-        const data = await runScenario(body.scenarioId, repairs);
+        const data = await runScenario(body.scenarioId, { repairs, tempRun, cardDemoDir });
         if (data.repair?.committed) data.patchReview = data.repair.patchReview;
         return sendJson(res, 200, data);
       }
 
       if (req.method === 'POST' && url.pathname === '/api/studio/upload') {
         const { filename, bytes } = await readUpload(req);
-        const saved = await saveUploadedFile({ filename, bytes, uploadRoot: path.join(workRoot, 'uploads'), repoRoot });
+        await ensureWorkRoot(workRoot);
+        const saved = await saveUploadedFile({ filename, bytes, uploadRoot: path.join(workRoot, 'uploads'), workRoot });
         return sendJson(res, 200, { ok: true, ...saved });
       }
       if (req.method === 'POST' && url.pathname === '/api/studio/suggest-rules') {
@@ -1562,10 +1584,11 @@ export function createDashboardServer({
           const client = modelClient({ provider, model, baseUrl, apiKey });
           llmClientFactory = () => client;
         }
-        const report = await runEvaluationSuite({ llmClientFactory });
+        if (configuredRoot) await ensureWorkRoot(workRoot);
+        const report = await runEvaluationSuite({ llmClientFactory, workRoot: configuredRoot ? workRoot : undefined });
         let savedFile = null;
         if (save) {
-          const resultsDir = path.join(benchmarksDir, 'results');
+          const resultsDir = configuredRoot ? workRoot : path.join(benchmarksDir, 'results');
           await mkdir(resultsDir, { recursive: true });
           const safeSlug = `${provider}-${model || report.model || 'default'}`
             .toLowerCase()
@@ -1573,7 +1596,7 @@ export function createDashboardServer({
             .slice(0, 48);
           const filename = `eval-${safeSlug}-${Date.now()}.json`;
           savedFile = path.join(resultsDir, filename);
-          await writeFile(savedFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
+          await writeFile(savedFile, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
         }
         return sendJson(res, 200, {
           ok: true,
@@ -1738,7 +1761,8 @@ export function createDashboardServer({
       }
 
       if (req.method === 'GET' && url.pathname === '/api/eval-results') {
-        const reports = await discoverEvalResults();
+        if (configuredRoot) await ensureWorkRoot(workRoot);
+        const reports = await discoverEvalResults(workRoot);
         return sendJson(res, 200, { ok: true, reports });
       }
 
@@ -1778,7 +1802,7 @@ export function createDashboardServer({
           ...(error.stale ? { status: 'stale', stale: true, rebindRequired: true, recovery } : {}),
           ...(error.name === 'LlmClientError' ? {code:error.code,guidance:lookup(error.code).filter(r=>r.category==='llm')} : {}) });
     }
-  });
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

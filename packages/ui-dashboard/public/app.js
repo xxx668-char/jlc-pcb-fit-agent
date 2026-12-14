@@ -66,13 +66,56 @@ function showToast(msg) {
   showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
-function downloadFile(filename, content, mime) {
-  const blob = new Blob([content], { type: mime });
+const desktopBridge = window.jlcDesktop?.isDesktop ? window.jlcDesktop : null;
+
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(parts.join(''));
+}
+
+function saveFiltersFor(filename) {
+  const ext = String(filename || '').split('.').pop().toLowerCase();
+  if (ext === 'zip') return [{ name: '工程压缩包', extensions: ['zip'] }];
+  if (ext === 'png') return [{ name: 'PNG 图片', extensions: ['png'] }];
+  if (ext === 'html') return [{ name: 'HTML 报告', extensions: ['html'] }];
+  if (ext === 'json') return [{ name: 'JSON 文件', extensions: ['json'] }];
+  return undefined;
+}
+
+async function saveDesktopFile(filename, content, mime) {
+  if (desktopBridge?.saveFile) {
+    try {
+      const filters = saveFiltersFor(filename);
+      const payload = { defaultPath: filename, filters };
+      if (content instanceof Blob) payload.dataBase64 = await blobToBase64(content);
+      else if (typeof content === 'string' && content.startsWith('data:') && content.includes(';base64,')) {
+        payload.dataBase64 = content.slice(content.indexOf(';base64,') + 8);
+      } else {
+        payload.text = String(content ?? '');
+      }
+      const saved = await desktopBridge.saveFile(payload);
+      if (!saved.canceled && saved.path) showToast('已保存至 ' + saved.path);
+      return true;
+    } catch (err) {
+      showToast('保存失败：' + err.message);
+      return false;
+    }
+  }
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return true;
+}
+
+function downloadFile(filename, content, mime) {
+  return saveDesktopFile(filename, content, mime);
 }
 
 function selectedSessionId() {
@@ -1087,6 +1130,7 @@ function stopReplay() {
 function appendAgentCard(data, title) {
   const card = resultCard(data, {
     title, post: postJson, toast: showToast, locate: locateInJlcEda,
+    saveOutputFile: desktopBridge ? (name, blob, mime) => saveDesktopFile(name, blob, mime) : undefined,
     onFocusIssue(item) {
       let focusXy = Array.isArray(item.locationMm) ? item.locationMm : null;
       const scene = getActivePcbScene();
@@ -1361,8 +1405,12 @@ $('btnSave2dPng')?.addEventListener('click', () => {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
     URL.revokeObjectURL(url);
-    canvas.toBlob((blob) => {
+    canvas.toBlob(async (blob) => {
       if (!blob) return showToast('导出截图失败');
+      if (desktopBridge?.saveFile) {
+        await saveDesktopFile(`pcb-2d-${Date.now()}.png`, blob, 'image/png');
+        return;
+      }
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `pcb-2d-${Date.now()}.png`;
@@ -1681,7 +1729,24 @@ document.querySelectorAll('.pick-btn').forEach((btn) => {
   picker.accept = btn.dataset.pickAccept || '';
   picker.hidden = true;
   document.body.append(picker);
-  btn.addEventListener('click', () => picker.click());
+  btn.addEventListener('click', async () => {
+    if (desktopBridge?.pickFile) {
+      try {
+        const picked = await desktopBridge.pickFile({
+          kind: btn.dataset.pickKind || 'any',
+          title: '选择本地 PCB / 外壳 / 规则文件',
+        });
+        if (!picked.canceled && picked.path) {
+          $(btn.dataset.pickTarget).value = picked.path;
+          showToast(`已选定本地文件：${picked.name}（原文件零改动）`);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    picker.click();
+  });
   picker.addEventListener('change', async () => {
     try {
       await applyDroppedFiles(picker.files, btn.dataset.pickTarget);
@@ -1692,6 +1757,23 @@ document.querySelectorAll('.pick-btn').forEach((btn) => {
     }
   });
 });
+
+if (desktopBridge?.pickDirectory) {
+  document.querySelectorAll('.pick-dir-btn').forEach((btn) => {
+    btn.classList.remove('hidden');
+    btn.addEventListener('click', async () => {
+      try {
+        const picked = await desktopBridge.pickDirectory({ title: '选择嘉立创工程目录 (.eprj3)' });
+        if (!picked.canceled && picked.path) {
+          $(btn.dataset.pickDirTarget).value = picked.path;
+          showToast(`已选定工程目录：${picked.name}（原目录零改动）`);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+}
 
 const stageWrap = document.querySelector('.cad-stage-wrap');
 if (stageWrap) {
@@ -1917,6 +1999,15 @@ async function init() {
     state.status = stRes;
     state.providers = pvRes.providers ?? [];
     state.scenarios = scRes.scenarios ?? [];
+    if (desktopBridge && $('brandSub')) {
+      const badge = document.createElement('span');
+      badge.className = 'desktop-badge';
+      badge.textContent = '桌面版';
+      $('brandSub').textContent = `嘉立创 EDA 专业版 · v${desktopBridge.appVersion || stRes.version || '1.4'}`;
+      $('brandSub').append(badge);
+      const dropSub = document.querySelector('#dropZone .drop-sub');
+      if (dropSub) dropSub.textContent = '桌面版点击「选文件 / 选目录」直接读取本机路径，零拷贝且原文件保持零改动；也支持拖入文件';
+    }
 
     // Status pill & live JLCEDA sessions
     const pill = $('edaPill');

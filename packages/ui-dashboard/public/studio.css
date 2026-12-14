@@ -1022,10 +1022,24 @@
   flex: 1;
   min-width: 0;
 }
-.pick-btn {
+.pick-btn,
+.pick-dir-btn {
   flex: none;
   padding: 5px 8px;
   font-size: 11px;
+  white-space: nowrap;
+}
+.desktop-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: 1px;
 }
 .label-head-row {
   display: flex;

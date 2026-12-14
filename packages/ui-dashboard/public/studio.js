@@ -816,12 +816,18 @@ export function createStudio({
     };
   }
   if ($('btnSave3dPng')) {
-    $('btnSave3dPng').onclick = () => {
+    $('btnSave3dPng').onclick = async () => {
       if (!assembly) return toast('请先切换到 3D 视图');
       try {
+        const pngDataUrl = assembly.capturePng();
+        const filename = 'pcb-3d-' + Date.now() + '.png';
+        if (window.jlcDesktop?.isDesktop) {
+          await download(filename, pngDataUrl, 'image/png');
+          return;
+        }
         const a = document.createElement('a');
-        a.href = assembly.capturePng();
-        a.download = 'pcb-3d-' + Date.now() + '.png';
+        a.href = pngDataUrl;
+        a.download = filename;
         a.click();
         toast('已保存 3D 高清截图');
       } catch (err) {

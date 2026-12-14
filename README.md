@@ -11,8 +11,9 @@
 ## 给使用者的 3 步快速开始
 
 1. **前置准备**：安装 **Node.js `>= 22.18`**（<https://nodejs.org/>）；如需要真机 DRC 与画布同步定位，再安装 **嘉立创 EDA 专业版 `>= 4.1.70`**（可选，无客户端也可完整离线使用工作台）。
-2. **启动工作台**：
-   - **Windows 用户**：直接双击项目根目录的 [`start.bat`](start.bat)（首次运行自动安装依赖并打开浏览器；端口占用可运行 `start.bat 4175`）。
+2. **启动工作台或独立桌面 App**：
+   - **独立桌面 App（Electron Windows 桌面版）**：直接双击 [`start-desktop.bat`](start-desktop.bat) 或运行打包后的 `dist-desktop/JLC-PCB-Fit-Agent-win32-x64/JLC-PCB-Fit-Agent.exe`（开发运行：`npm run desktop:start`；重新打包绿色便携版：`npm run desktop:pack`）。桌面版原生集成 Windows 文件/工程目录选择器与「另存为」导出对话框，直接只读读取本机路径且不改动源工程。
+   - **Windows Web 一键启动**：直接双击项目根目录的 [`start.bat`](start.bat)（首次运行自动安装依赖并打开浏览器；端口占用可运行 `start.bat 4175`）。
    - **命令行通用**：
      ```powershell
      npm ci

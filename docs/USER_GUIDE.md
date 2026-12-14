@@ -12,8 +12,17 @@
 - **浏览器**：Chrome / Edge 现代浏览器
 - **嘉立创 EDA 专业版（可选）**：`>= 4.1.70`（已实测 `4.1.126`）。**不安装嘉立创客户端也可完整使用**内置 2D/3D 工作台、几何检查、DFM 预检与 AI 问答。
 
-### 2. 启动工作台
-- **Windows 一键启动（最简单）**：  
+### 2. 启动工作台或独立桌面 App
+- **独立桌面版 App（推荐长期本地使用）**：  
+  - 直接双击根目录的 [`start-desktop.bat`](../start-desktop.bat)，或直接运行绿色便携可执行文件 `dist-desktop/JLC-PCB-Fit-Agent-win32-x64/JLC-PCB-Fit-Agent.exe`。
+  - 如需在更新代码后重新打包便携桌面版：
+    ```powershell
+    npm run desktop:pack
+    # 桌面端自动化回归与真实 Electron 冒烟测试：
+    npm run test:desktop
+    ```
+  - 桌面版启动即自动拉起隔离的本机后端服务、屏蔽浏览器按键劫持以完整保留嘉立创快捷键（`Ctrl+0`、`Alt+2/3/4/5`、`W`、`V`、`M`、`+/-`），并在「打开本地工程」提供原生 **「选文件 / 选目录」**（零拷贝直读本机工程且不改源盘）以及原生 **「另存为」** 保存修复包、生产包和高清 PNG 截图。
+- **Windows Web 一键启动**：  
   直接双击根目录的 [`start.bat`](../start.bat)。首次运行会自动执行 `npm ci` 安装依赖、检测 Node 版本，启动服务并自动打开浏览器 `http://127.0.0.1:4173`。
 - **命令行启动（Windows / macOS / Linux）**：
   ```powershell
