@@ -108,13 +108,23 @@ function trimBoard(epcb2Text, rules, shellBytes, baselineBoard, minCopper, extra
   const before = original.outline.bounds;
   if (edgeTrim && original.records.some(({ data }) => data.locked)) return refusal('板框已锁定');
   let plan = edgeTrim && selectEdgeTrim(original, baselineBoard, validated, shellBytes, edgeTrim);
+  // Imported BOARD records wrap their single contour in an array. trimOutline rejects multiple rings.
+  const [first] = original.records;
+  const nested = first.type === 'BOARD' && Array.isArray(first.data.path[0]);
   if (original.isPolygon) {
     plan ||= selectTrimPolygon(original, baselineBoard, validated, shellBytes, extraMargin);
-    if (plan.path) replaceRecordArrayField(document.lines, original.records[0], 'path', JSON.stringify(plan.path));
+    if (plan.path) replaceRecordArrayField(document.lines, first, 'path', JSON.stringify(nested ? [plan.path] : plan.path));
   } else {
     plan ||= selectTrimBounds(original, baselineBoard, validated, shellBytes, extraMargin, scan.obstacles.flatMap(clearanceParts), minCopper);
     for (const record of original.records) {
-      updateRecord(document.lines, record, outlineCoordinateChanges(record, before, plan.selected));
+      if (nested) {
+        const path = [...record.data.path[0]];
+        const changes = outlineCoordinateChanges({ ...record, data: { ...record.data, path } }, before, plan.selected);
+        for (const [slot, value] of changes.path) path[slot] = value;
+        if (changes.path.size) replaceRecordArrayField(document.lines, record, 'path', JSON.stringify([path]));
+      } else {
+        updateRecord(document.lines, record, outlineCoordinateChanges(record, before, plan.selected));
+      }
     }
   }
   const patchedText = document.lines.join('');

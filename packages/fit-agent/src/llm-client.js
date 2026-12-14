@@ -1,5 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
+import { createCliLlmClient, detectCliBinary } from './cli-llm-client.js';
+import { LlmClientError, normalizeCalls, validateToolCalls } from './llm-response.js';
+
+export { createCliLlmClient, detectCliBinary, LlmClientError };
 
 export const PROVIDERS = Object.freeze(Object.fromEntries([
   ['openai', 'https://api.openai.com/v1', 'OPENAI_API_KEY', 'gpt-4.1-mini'],
@@ -12,45 +16,11 @@ export const PROVIDERS = Object.freeze(Object.fromEntries([
   ['ollama', 'http://localhost:11434/v1', 'OLLAMA_API_KEY', 'qwen3:8b', false],
   ['local-qwen', 'http://127.0.0.1:4184/v1', 'PCB_LOCAL_KEY', 'Qwen2.5-0.5B-Instruct-Q4_K_M', false],
   ['custom', 'http://localhost:8000/v1', 'CUSTOM_API_KEY', 'default', false],
-].map(([name, baseUrl, apiKeyEnv, defaultModel, requiresApiKey = true]) =>
-  [name, Object.freeze({ baseUrl, apiKeyEnv, defaultModel, requiresApiKey })])));
-
-export class LlmClientError extends Error {
-  constructor(code, message, status) {
-    super(message);
-    this.name = 'LlmClientError';
-    this.code = code;
-    if (status !== undefined) this.status = status;
-  }
-}
-
-function normalizeCalls(calls, makeId) {
-  if (!Array.isArray(calls)) throw new LlmClientError('INVALID_RESPONSE', 'Expected an array of tool calls');
-  const seen = new Set();
-  return calls.map((call, index) => {
-    const name = call?.function?.name ?? call?.name;
-    if (typeof name !== 'string' || !name.trim() || (call.type && call.type !== 'function')) {
-      throw new LlmClientError('INVALID_RESPONSE', 'Expected a named function tool call');
-    }
-    const id = call.id ?? makeId(index);
-    if (typeof id !== 'string' || !id.trim() || seen.has(id)) {
-      throw new LlmClientError('INVALID_RESPONSE', 'Expected a unique ID for each tool call');
-    }
-    seen.add(id);
-    const input = call.function ? call.function.arguments : call.argumentsJson ?? call.arguments ?? {};
-    const argumentsJson = typeof input === 'string' ? (input.trim() ? input : '{}') : JSON.stringify(input ?? {});
-    let args;
-    try {
-      args = JSON.parse(argumentsJson);
-    } catch {
-      throw new LlmClientError('INVALID_TOOL_ARGUMENTS', 'Invalid JSON arguments for tool');
-    }
-    if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-      throw new LlmClientError('INVALID_TOOL_ARGUMENTS', 'Tool arguments must be a JSON object');
-    }
-    return { id, name, argumentsJson, arguments: args };
-  });
-}
+  ['codex-cli', 'cli://codex', null, 'gpt-6.3-astra', false, 'cli', 'cli-account'],
+  ['gemini-cli', 'cli://gemini', null, 'gemini-2.5-pro', false, 'cli', 'cli-account'],
+].map(([name, baseUrl, apiKeyEnv, defaultModel, requiresApiKey = true, transport = 'http',
+  authMode = requiresApiKey ? 'api-key' : 'none']) =>
+  [name, Object.freeze({ baseUrl, apiKeyEnv, defaultModel, requiresApiKey, transport, authMode })])));
 
 function normalizeResponse(raw, meta, makeId) {
   const message = raw?.choices?.[0]?.message;
@@ -86,16 +56,20 @@ function endpointUrl(baseUrl, resource) {
   return url.href;
 }
 
-export function createLlmClient({
-  provider = 'openai', model, baseUrl, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 60000,
-} = {}) {
+export function createLlmClient(options = {}) {
+  const { provider = 'openai', model, baseUrl, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 60000 } = options;
   if (!Object.hasOwn(PROVIDERS, provider)) throw new Error('Unsupported LLM provider');
   const preset = PROVIDERS[provider];
   const meta = { provider, model: model ?? preset.defaultModel };
-  const endpoint = endpointUrl(baseUrl ?? preset.baseUrl, 'chat/completions');
+  if (preset.transport === 'cli') {
+    const { spawnImpl, executable, env, cwd } = options;
+    return createCliLlmClient({ ...meta, timeoutMs: options.timeoutMs, spawnImpl, executable, env, cwd });
+  }
+  const configuredUrl = (provider === 'relay' && process.env.RELAY_BASE_URL?.trim()) || preset.baseUrl;
+  const endpoint = endpointUrl(baseUrl ?? configuredUrl, 'chat/completions');
   // Never forward a server-side credential to a caller-supplied relay.
-  const trusted = new URL(endpoint).origin === new URL(preset.baseUrl).origin;
-  const key = (apiKey ?? (trusted ? process.env[preset.apiKeyEnv] : undefined))?.trim();
+  const trusted = new URL(endpoint).origin === new URL(configuredUrl).origin;
+  const key = (apiKey ?? (trusted && preset.apiKeyEnv ? process.env[preset.apiKeyEnv] : undefined))?.trim();
   if (preset.requiresApiKey && !key) throw new LlmClientError('AUTH_ERROR','Configure ' + preset.apiKeyEnv + ' for ' + provider);
   if (typeof meta.model !== 'string' || !meta.model.trim()) throw new TypeError('model must be a nonempty string');
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
@@ -169,12 +143,7 @@ export function createLlmClient({
     // Retry only explicit transient HTTP rejections, never tool execution or ambiguous transport failures.
     const raw = await send(endpoint, { model:meta.model, messages, ...(tools?.length ? {tools} : {}) }, signal, idempotent);
     const result = normalizeResponse(raw,meta,() => 'call_'+randomUUID());
-    for (const call of result.toolCalls) {
-      const schema = tools?.find(tool => tool.function?.name === call.name)?.function?.parameters;
-      if (schema?.required?.some(k => !Object.hasOwn(call.arguments,k))) {
-        throw new LlmClientError('INVALID_TOOL_ARGUMENTS','Missing required tool arguments');
-      }
-    }
+    validateToolCalls(result.toolCalls, tools);
     return result;
   }
   return {
@@ -185,7 +154,7 @@ export function createLlmClient({
       return { ok: true, provider, model: redact(result.model) };
     },
     async listModels({ signal } = {}) {
-      const raw = await send(endpointUrl(baseUrl ?? preset.baseUrl, 'models'), undefined, signal);
+      const raw = await send(endpointUrl(baseUrl ?? configuredUrl, 'models'), undefined, signal);
       const items = Array.isArray(raw) ? raw : raw?.data ?? raw?.models;
       if (!Array.isArray(items)) throw new LlmClientError('INVALID_RESPONSE', 'Invalid models list');
       const ids = items.map((item) => typeof item === 'string' ? item : item?.id ?? item?.name)

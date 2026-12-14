@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, writeFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createProjectCopy } from '../packages/eda-bridge/src/index.js';
-import { createLlmClient, createFitToolRegistry, runFitAgent } from '../packages/fit-agent/src/index.js';
+import { createLlmClient, createFitToolRegistry, loadDotEnv, runFitAgent } from '../packages/fit-agent/src/index.js';
+
+loadDotEnv({ rootDir: path.resolve(import.meta.dirname, '..') });
 
 const fixture = path.join(import.meta.dirname,'pro-datum');
 const tmp = path.join(import.meta.dirname,'../tmp');

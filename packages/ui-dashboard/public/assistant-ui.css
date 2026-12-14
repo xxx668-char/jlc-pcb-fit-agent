@@ -11,7 +11,10 @@
   box-shadow: 0 22px 64px rgba(15, 23, 42, 0.18);
 }
 #modelSettings::backdrop { background: rgba(15, 23, 42, 0.36); backdrop-filter: blur(2px); }
-#modelForm, #modelFields:not([hidden]) { display: grid; gap: 14px; min-width: 0; }
+#modelForm, #modelFields:not([hidden]), #httpFields:not([hidden]) { display: grid; gap: 14px; min-width: 0; }
+.cli-note { padding: 8px 10px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155 !important; }
+.cli-note[data-ready="true"] { border-color: #a7f3d0; background: #ecfdf5; color: #047857 !important; }
+.cli-note[data-ready="false"] { border-color: #fde68a; background: #fffbeb; color: #b45309 !important; }
 #modelForm { padding: 20px; grid-template-columns: minmax(0, 1fr); }
 #modelForm header, #modelForm footer, .model-line { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 #modelForm h2 { margin: 0; font-size: 16px; color: #0f172a; }

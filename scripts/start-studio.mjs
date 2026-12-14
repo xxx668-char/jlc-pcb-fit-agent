@@ -1,3 +1,4 @@
+import '../packages/ui-dashboard/src/startup-env.js';
 import { createDashboardServer } from '../packages/ui-dashboard/src/server.js';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';

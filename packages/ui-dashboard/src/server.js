@@ -1,3 +1,4 @@
+import './startup-env.js';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { staleError, sameSelection, recovery } from '../../fit-agent/src/binding.js';
@@ -30,6 +31,7 @@ import {
 import {
   PROVIDERS,
   createLlmClient,
+  detectCliBinary,
   runFitAgent,
 } from '../../fit-agent/src/index.js';
 import { createRoundedRevB } from '../../../benchmarks/pro-datum/rounded.mjs';
@@ -552,6 +554,10 @@ function buildEcoFromResult(analysisResult, conflicts = []) {
 }
 
 function getProviderCatalog() {
+  const labels = {
+    deepseek: 'DeepSeek', relay: '中转站（OpenAI 兼容）', 'local-qwen': '本机 Qwen · 需启动本地模型',
+    'codex-cli': '本机 Codex CLI（OpenAI 账号免 Key）', 'gemini-cli': '本机 Gemini CLI（Google 账号免 Key）',
+  };
   return [
     {
       id: 'mock',
@@ -560,17 +566,16 @@ function getProviderCatalog() {
       apiKeyEnv: null,
       defaultModel: 'deterministic-policy-mock-v1',
       requiresApiKey: false,
+      transport: 'mock', authMode: 'none', cliStatus: null,
       configured: true,
     },
-    ...Object.entries(PROVIDERS).map(([id, cfg]) => ({
-      id,
-      label: ({ deepseek: 'DeepSeek', relay: '中转站（OpenAI 兼容）', 'local-qwen':'本机 Qwen · 需启动本地模型' })[id] ?? id.toUpperCase(),
-      baseUrl: cfg.baseUrl,
-      apiKeyEnv: cfg.apiKeyEnv,
-      defaultModel: cfg.defaultModel,
-      requiresApiKey: cfg.requiresApiKey,
-      configured: !cfg.requiresApiKey || Boolean(process.env[cfg.apiKeyEnv]),
-    })),
+    ...Object.entries(PROVIDERS).map(([id, cfg]) => {
+      const cliStatus = cfg.transport === 'cli' ? detectCliBinary(id) : null;
+      return {
+        id, label: labels[id] ?? id.toUpperCase(), ...cfg, cliStatus,
+        configured: cliStatus ? cliStatus.available : !cfg.requiresApiKey || Boolean(cfg.apiKeyEnv && process.env[cfg.apiKeyEnv]?.trim()),
+      };
+    }),
   ];
 }
 
@@ -1224,8 +1229,11 @@ export function createDashboardServer({
 
       if (req.method === 'POST' && ['/api/llm/test', '/api/llm/models'].includes(url.pathname)) {
         const client = modelClient(await readRequestBody(req));
-        const data = url.pathname.endsWith('/models') ? { ok: true, models: await client.listModels() }
-          : await client.testConnection();
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+        const { signal } = controller;
+        const data = url.pathname.endsWith('/models') ? { ok: true, models: await client.listModels({ signal }) }
+          : await client.testConnection({ signal });
         return sendJson(res, 200, data);
       }
 

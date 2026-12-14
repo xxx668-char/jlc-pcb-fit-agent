@@ -38,12 +38,16 @@
 2. 无需配置任何 API Key，左上角默认为 **「内置免配演示」**，可直接加载顶部预置样例工程（如「双层板 · 孔偏移」「四层板 · 内层铜箔」「走线过近」「自动内缩」「圆角板」「恢复示例」）或导入你自己的本地工程。
 3. **只读打开 PCB 永远不会请求外部付费模型**。
 
-### 方式 B：接入 DeepSeek / OpenAI 兼容中转站 / Ollama / 本机 Qwen
-点击右上角 **「⚙️ 模型设置（DeepSeek / 中转站）」**（或对话栏右上方的模型名称）：
-1. 选择模型服务（支持 `DeepSeek`、`中转站（OpenAI 兼容）`、`本机 Qwen` 等）。
-2. 填写 **接口地址（Base URL）**、**API Key** 与 **模型名称**（支持点击「拉取模型列表」自动选择）。
-   - 例如 DeepSeek：`Base URL = https://api.deepseek.com/v1`，模型填 `deepseek-chat`。
-   - **隐私声明**：API Key 仅保存在当前浏览器的 `localStorage` 中，不写入仓库文件；清空 API Key 并保存即可移除。
+### 方式 B：账号免 Key（本机 Codex / Gemini CLI）或 `.env` / 页面填写 API Key
+点击右上角 **「⚙️ 模型设置（账号免 Key / DeepSeek / 中转站）」**（或对话栏右上方的模型名称）：
+1. **免 API Key 账号复用（推荐，复用已登录客户端）**：
+   - **OpenAI 账号**：服务选择 **`本机 Codex CLI（OpenAI 账号免 Key）`**（需本机已登录 `codex login`）；
+   - **Google 账号**：服务选择 **`本机 Gemini CLI（Google 账号免 Key）`**（需本机安装 `@google/gemini-cli` 并登录 `gemini`）；
+   - 运行时仅以只读 JSON 模式调用问答/工具决策，不让外部 CLI 直接修改工程文件；点击 **「测试连接」** 即可验证。
+2. **使用 API Key（DeepSeek / OpenAI 兼容中转站 / Ollama / 本机 Qwen）**：
+   - 在页面填写 **接口地址（Base URL）**、**API Key** 与 **模型名称**（支持点击「拉取模型列表」自动选择）；例如 DeepSeek 填 `https://api.deepseek.com/v1` + `deepseek-chat`。
+   - **本地 `.env` 方式（适合本机长期或命令行测试）**：将仓库根目录的 [`.env.example`](../.env.example) 复制为 `.env`（已被 `.gitignore` 忽略，绝不会提交到 Git），填入 `DEEPSEEK_API_KEY=`、`OPENAI_API_KEY=` 等变量，启动工作台或运行 `npm run test:llm-compat` 时会自动读取。
+   - **隐私声明**：页面输入的 API Key 仅保存在当前浏览器的 `localStorage` 中，不写入仓库文件；清空 API Key 并保存即可移除。
 3. 点击 **「测试连接」** 确认返回 `连接成功 · <模型名>` 后，点击 **「保存设置」**。
 4. 如需使用离线本机 Qwen 模型（Windows x64）：
    ```powershell

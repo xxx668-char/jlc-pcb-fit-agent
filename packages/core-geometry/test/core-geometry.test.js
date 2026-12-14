@@ -393,6 +393,25 @@ test('RevB 内缩拦截 SIG_EDGE、越过候选边缘的器件与未达净距的
   assert.ok(blocked.conflicts[2].distance_mm < 0.3);
 });
 
+test('Altium BOARD 内缩保留单环嵌套、拒绝多环及铜距不足', async () => {
+  const fixture = await outlineFixture();
+  const [x, y, X, Y] = [-5, -2, 5.5, 2].map(toMil);
+  const ring = [x, Y, 'L', x, y, X, y, X, Y, x, Y];
+  const source = path => appendRows(fixture.epcb2Text.split(/\r?\n/).filter(line => !line.includes('"id":"e1"')).join('\n'),
+    frame('BOARD', 'border', { path }));
+  const epcb2Text = source([ring]);
+  const result = patchTrimOutline({ ...fixture, epcb2Text });
+  assert.equal(result.applied, true, result.reason);
+  assert.deepEqual(result.after_bounds_mm, [-5, -2, 5.13, 2]);
+  assert.match(result.patchedText, /"path":\[\[/);
+  assert.equal(patchTrimOutline({ ...fixture, epcb2Text: source([ring, ring]) }).safe, false);
+  const pour = frame('POUR', 'plane', { layerId: 2, netName: 'GND', width: 0.2, path: [[x+20, y+20, 'L',
+    X-20, y+20, X-20, Y-20, x+20, Y-20, x+20, y+20]] });
+  const blocked = patchTrimOutline({ ...fixture, epcb2Text: appendRows(epcb2Text, pour) });
+  assert.equal(blocked.safe, false);
+  assert.equal(blocked.conflicts[0].id, 'plane');
+});
+
 test('支持四点 POLY、R 矩形和四条 LINE，拒绝非矩形及任意角度旋转', async (t) => {
   const fixture = await outlineFixture();
   const [x0, y0, x1, y1] = [-5, -2, 5.5, 2].map(toMil);

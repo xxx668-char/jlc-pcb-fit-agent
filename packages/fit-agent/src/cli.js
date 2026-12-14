@@ -3,7 +3,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolvedPath, writeOutputJson } from './evidence.js';
-import { PROVIDERS, createLlmClient, runFitAgent } from './index.js';
+import { PROVIDERS, createLlmClient, detectCliBinary, loadDotEnv, runFitAgent } from './index.js';
+
+loadDotEnv();
 
 const required = ['task', 'old', 'new-project', 'stl', 'rules'];
 const optional = ['new-pcb', 'provider', 'model', 'base-url', 'work-dir', 'out-trace'];
@@ -16,7 +18,8 @@ export async function runCli(argv) {
   if (command === 'providers' && !args.length) return {
     ok: true,
     providers: Object.entries(PROVIDERS).map(([provider, preset]) => ({
-      provider, ...preset, configured: Boolean(process.env[preset.apiKeyEnv]?.trim()),
+      provider, ...preset, configured: preset.transport === 'cli' ? detectCliBinary(provider).available
+        : !preset.requiresApiKey || Boolean(preset.apiKeyEnv && process.env[preset.apiKeyEnv]?.trim()),
     })),
   };
   if (command === '--help' || command === 'help') return { ok: true, usage };

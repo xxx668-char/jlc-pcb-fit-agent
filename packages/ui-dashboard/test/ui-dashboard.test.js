@@ -426,6 +426,76 @@ test('分行响应按执行顺序报告每个工具的中文摘要和最终诊�
   assert.equal(result.diagnosis.findings.length, 1);
 });
 
+test('provider catalog exposes CLI availability and curated models', async t => {
+  const base = await listen(t, createDashboardServer());
+  const { providers } = await (await fetch(base + '/api/providers')).json();
+  const get = id => providers.find(p => p.id === id);
+  assert.equal(get('openrouter').transport, 'http');
+  assert.equal(get('openrouter').authMode, 'api-key');
+  assert.equal(get('deepseek').authMode, 'api-key');
+  assert.equal(get('local-qwen').authMode, 'none');
+  for (const provider of ['codex-cli', 'gemini-cli']) {
+    const item = get(provider);
+    assert.equal(item.apiKeyEnv, null);
+    assert.equal(item.requiresApiKey, false);
+    assert.equal(item.transport, 'cli');
+    assert.equal(item.authMode, 'cli-account');
+    assert.equal(item.configured, item.cliStatus.available);
+    assert.match(item.label, /账号免 Key/);
+    const result = await (await post(base + '/api/llm/models', { provider })).json();
+    assert.equal(result.models[0], item.defaultModel);
+    assert.equal(result.models.length, 4);
+    if (!item.configured) {
+      const res = await post(base + '/api/llm/test', { provider, executable: process.execPath });
+      assert.equal(res.status, 502);
+      assert.equal((await res.json()).code, 'CLI_NOT_FOUND');
+    }
+  }
+});
+
+test('CLI account bridge uses a local executable for test, read-only agent and all five evaluation fixtures', async t => {
+  const root = await mkdtemp(path.join(repoRoot, 'tmp', 'cli fixture-'));
+  const previous = process.env.GEMINI_CLI_PATH;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GEMINI_CLI_PATH;
+    else process.env.GEMINI_CLI_PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const script = path.join(root, 'fixture.cjs');
+  // A real stdin/stdout subprocess with scripted turns. No external account or EDA session.
+  await writeFile(script, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    "const { messages, tools } = JSON.parse(fs.readFileSync(0, 'utf8').trim().split('\\n').at(-1));",
+    "const task = messages.find(m => m.role === 'user').content;",
+    "const calls = messages.filter(m => m.role === 'tool').length;",
+    "const plan = ['analyze_enclosure_fit'];",
+    "if (!task.includes('通过即可')) plan.push('scan_copper_obstacles', task.includes('安装孔') ? 'gated_repair_hole' : 'gated_repair_outline');",
+    "if (task.includes('人工 ECO')) plan.push('build_eco_checklist');",
+    "const name = tools.some(t => t.function.name === plan[0]) && plan[calls];",
+    "if (!process.argv.includes('--admin-policy') || process.env.GEMINI_API_KEY) process.exit(1);",
+    "const args = name === 'gated_repair_hole' ? { holeId: 'e2' } : {};",
+    "console.log(JSON.stringify(name ? { content: '', toolCalls: [{ name, arguments: args }] } : { content: 'OK', toolCalls: [] }));",
+  ].join('\n'), { mode: 0o700 });
+  if (process.platform === 'win32') {
+    const shim = path.join(root, 'gemini.cmd');
+    await writeFile(shim, '@"' + process.execPath + '" "%~dp0fixture.cjs" %*\r\n');
+    process.env.GEMINI_CLI_PATH = shim;
+  } else process.env.GEMINI_CLI_PATH = script;
+  const base = await listen(t, createDashboardServer());
+  const config = { provider: 'gemini-cli', model: 'fixture', executable: 'ignored', baseUrl: 'cli://gemini' };
+  const probe = await (await post(base + '/api/llm/test', config)).json();
+  assert.deepEqual(probe, { ok: true, provider: config.provider, model: config.model });
+  const answer = await (await post(base + '/api/run-agent', { ...readOnlyBoard, ...config, task: '只读查看' })).json();
+  assert.equal(answer.assistantMessage, 'OK', answer.error);
+  assert.equal(answer.sourceUnchanged, true);
+  const { report, savedFile } = await (await post(base + '/api/run-eval', { ...config, save: false })).json();
+  assert.equal(savedFile, null);
+  assert.equal(report.vendor, config.provider);
+  assert.equal(report.model, config.model);
+  assert.equal(report.passedCases, 5, JSON.stringify(report.cases.map(c => c.error || c.summary)));
+});
+
 test('dashboard passes through relay errors, model list and final answer without leaking the key', async t => {
   const requests = [];
   const baseUrl = await listen(t, createServer(async (req, res) => {

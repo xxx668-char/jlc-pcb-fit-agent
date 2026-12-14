@@ -206,16 +206,20 @@ npm run ui:start
 
 运行 `node packages/fit-agent/src/cli.js providers` 可查看全部支持厂商及本机密钥配置状态（输出自动脱敏）：
 
-| 厂商 (`--provider`) | 默认环境变量 | 默认模型示例 |
+| 厂商 (`--provider`) | 默认环境变量 / 认证方式 | 默认模型示例 |
 | :--- | :--- | :--- |
-| `openai` | `OPENAI_API_KEY` | `gpt-4.1-mini` |
-| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| `codex-cli` | 本机官方 Codex CLI 账号免 Key（只读桥接） | `gpt-6.3-astra` |
+| `gemini-cli` | 本机官方 Gemini CLI Google 账号免 Key（只读桥接） | `gemini-2.5-pro` |
+| `openai` | `OPENAI_API_KEY`（支持 `.env` 自动读取） | `gpt-4.1-mini` |
+| `deepseek` | `DEEPSEEK_API_KEY`（支持 `.env` 自动读取） | `deepseek-chat` |
 | `local-qwen` | 启动本机模型后免密钥 | `Qwen2.5-0.5B-Instruct-Q4_K_M` |
 | `qwen` | `DASHSCOPE_API_KEY` | `qwen-plus` |
-| `glm` | `ZHIPU_API_KEY` | `glm-4.5-air` |
-| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
+| `glm` | `ZHIPU_API_KEY` | `glm-5.4` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-3.1-flash-lite` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4.1-mini` |
 | `ollama` | 本地免密钥 (`http://localhost:11434/v1`) | `qwen3:8b` |
+
+> 提示：可将仓库根目录的 [`.env.example`](.env.example) 复制为 `.env`（已被 `.gitignore` 忽略），填入需测试的环境变量后即可免重复输入使用。
 
 ---
 

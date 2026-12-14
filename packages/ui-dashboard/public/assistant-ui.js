@@ -70,16 +70,19 @@ function setupModels(post, toast) {
   dialog.setAttribute('aria-labelledby', 'modelTitle');
   dialog.innerHTML = `
     <form id="modelForm">
-      <header><h2 id="modelTitle">模型设置（DeepSeek / 中转站）</h2>
+      <header><h2 id="modelTitle">模型设置（账号免 Key / DeepSeek / 中转站）</h2>
         <button type="button" class="btn btn-ghost" id="closeSettings" aria-label="关闭">×</button></header>
       <label>模型服务<select id="agentProvider"></select></label>
       <div id="modelFields">
-        <label>接口地址（Base URL）<input id="agentBaseUrl" type="url" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
-        <label>API Key<input id="agentApiKey" type="password" autocomplete="off" spellcheck="false"></label>
+        <div id="httpFields">
+          <label>接口地址（Base URL）<input id="agentBaseUrl" type="url" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
+          <label>API Key<input id="agentApiKey" type="password" autocomplete="off" spellcheck="false"></label>
+        </div>
         <div class="model-line"><label>模型名称<input id="agentModel" type="text" autocomplete="off"></label>
           <button class="btn btn-ghost" id="btnLoadModels" type="button">拉取模型列表</button></div>
         <select id="modelList" aria-label="选择已拉取的模型" hidden></select>
-        <p>密钥保存在此浏览器的本地存储中，请仅在可信设备使用。清空密钥后保存即可移除。测试连接可能产生少量费用。</p>
+        <p id="cliNote" class="cli-note" hidden></p>
+        <p id="keyStorageNote">密钥保存在此浏览器的本地存储中，请仅在可信设备使用。清空密钥后保存即可移除。测试连接可能产生少量费用。</p>
       </div>
       <p id="demoNote">免配演示使用内置规则，不发起模型请求。直接试试“右边内缩 0.25 mm”。</p>
       <p id="localNote" hidden>本机 Qwen 在 4184 端口运行。选中图元后提问，或输入“右边内缩 0.25 mm”。如未启动，请在项目目录运行 npm run model:local。</p>
@@ -112,18 +115,33 @@ function setupModels(post, toast) {
     reset();
     const p = preset(select.value);
     const demo = p.id === 'mock';
+    const cli = p.transport === 'cli';
     $('modelFields').hidden = $('btnTestConnection').hidden = demo;
+    $('httpFields').hidden = $('keyStorageNote').hidden = demo || cli;
+    $('cliNote').hidden = !cli;
+    if (cli) {
+      const ready = Boolean(p.cliStatus?.available);
+      $('cliNote').dataset.ready = String(ready);
+      $('cliNote').textContent = ready
+        ? '已检测到本机官方 CLI，将直接复用已登录账号对话，无需填写 API Key。'
+        : '未检测到本机 CLI · ' + (p.cliStatus?.installHint || '请先安装并登录对应官方 CLI');
+    } else {
+      $('cliNote').textContent = '';
+    }
     $('demoNote').hidden = !demo;
-    $('localNote').hidden = p.id!=='local-qwen';
+    $('localNote').hidden = p.id !== 'local-qwen';
     const previous = saved[p.id] ?? {};
-    base.value = demo ? '' : previous.baseUrl || p.baseUrl;
+    base.value = (demo || cli) ? '' : previous.baseUrl || p.baseUrl;
     model.value = previous.model || p.defaultModel;
-    secret.value = previous.apiKey || '';
+    secret.value = cli ? '' : previous.apiKey || '';
     secret.placeholder = p.configured ? '可留空使用本地配置' : '填写此服务的密钥';
-    base.required = model.required = !demo;
+    base.required = !demo && !cli;
+    model.required = !demo;
   }
   function current() {
-    return { provider: select.value, baseUrl: base.value.trim(), model: model.value.trim(), apiKey: secret.value.trim() };
+    const p = preset(select.value);
+    const cli = p?.transport === 'cli';
+    return { provider: select.value, baseUrl: cli ? '' : base.value.trim(), model: model.value.trim(), apiKey: cli ? '' : secret.value.trim() };
   }
   async function probe(models) {
     if (!base.reportValidity() || (!models && !model.reportValidity())) return;
@@ -186,7 +204,7 @@ function setupModels(post, toast) {
   };
   return { config, setProviders(providers) {
     catalog = providers;
-    const order = ['mock', 'deepseek', 'relay', 'local-qwen'];
+    const order = ['mock', 'deepseek', 'codex-cli', 'gemini-cli', 'relay', 'local-qwen'];
     const rank = (p) => order.includes(p.id) ? order.indexOf(p.id) : order.length;
     select.replaceChildren(...[...providers].sort((a, b) => rank(a) - rank(b)).map((p) => new Option(p.label, p.id)));
     label();

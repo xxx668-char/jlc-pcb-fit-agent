@@ -1,0 +1,5 @@
+# The bridge only translates text. The host validates and executes tool requests.
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 999
