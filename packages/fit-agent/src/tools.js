@@ -11,6 +11,7 @@ import { inspectEvidence, prepareWorkDir, readInputSnapshot, writeEvidenceBundle
 import { createConstraintLedger } from './ledger.js';
 
 import { reviewBoard } from './ecosystem/production.js';
+import { planDfmFixes } from '../../core-geometry/src/dfm-repair.js';
 import { checkBinding, recovery, staleError, staleResult } from './binding.js';
 import { checkJlcDfm, calcTraceAmpacity, calcViaAmpacity, calcTransmissionLineLimit, calcSkinDepth } from '../../core-geometry/src/jlc-dfm.js';
 import { diagnoseDetailed } from './diagnostics.js';
@@ -20,6 +21,10 @@ const copper = { type:'string', enum:['1oz','2oz'] };
 const positive = { type:'number', exclusiveMinimum:0 };
 const profileFields = { copper, smt:{ type:'string', enum:['economic','standard'] } };
 const toolDefinitions = {
+  propose_pcb_fixes: {
+    description:'只读预检槽孔、过孔和走线改板方案，返回可勾选项。仅提出建议，必须由用户另行确认。',
+    properties:{netName:{type:'string'},targetTrackWidthMm:positive,includeDfm:{type:'boolean'}},
+  },
   batch_inspect_pcb: {
     description: '一次只读综合巡检。合并读板、完整嘉立创 DFM 预检、问题诊断与 3D 尺寸元数据统计，不改板，不批准生产。',
     properties: profileFields,
@@ -95,6 +100,11 @@ function checkArgs(name, args) {
   if (!Object.hasOwn(toolDefinitions, name)) throw new Error('Unknown fit tool ' + name);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Tool arguments must be an object');
   const { properties = {} } = toolDefinitions[name];
+  if (name === 'propose_pcb_fixes' && Object.entries(args).some(([k,v]) =>
+    !Object.hasOwn(properties,k) || typeof v !== properties[k].type ||
+    (k === 'targetTrackWidthMm' && !(Number.isFinite(v) && v > 0)) || (k === 'netName' && !v.trim()))) {
+    throw new TypeError('请核对网络、目标线宽和制造预检参数');
+  }
   const extra = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
   if ((extra.length && ['batch_inspect_pcb','diagnose_pcb_issues','calculate_pcb_engineering'].includes(name)) || extra.some((key) => /path|dir|member|file|clearance|drc|gate|force|skip|override|action|target|edge|amount|holeId|__proto__|constructor/i.test(key))) {
     throw new Error('Unsupported arguments for ' + name);
@@ -105,7 +115,7 @@ function checkArgs(name, args) {
   return Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(properties, key)));
 }
 
-const readOnlyTools = new Set(['batch_inspect_pcb', 'diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
+const readOnlyTools = new Set(['propose_pcb_fixes', 'batch_inspect_pcb', 'diagnose_pcb_issues', 'calculate_pcb_engineering', 'inspect_pcb_board', 'focus_pcb_target', 'scan_copper_obstacles']);
 const edgeNames = { left: /左|left/i, right: /右|right/i, top: /上边|上侧|顶|上沿|上方|top/i, bottom: /下边|下侧|底|下沿|下方|bottom/i };
 const readOnlyRequest = /只读|只(?:看|查|扫描|检查|分析|定位)|(?:不要|禁止|勿|别|不允许|无需|不)(?:进行)?(?:修改|改板|移动|修补|修复|内缩|写入)|do not (?:edit|modify|change)|read.only/i;
 const hasExplicitTarget = (text) => (/(缩|裁|切|收|trim|inset)/i.test(text) && /\d\s*(mm|毫米)/i.test(text))
@@ -193,7 +203,7 @@ export function createFitToolRegistry(context) {
     const cached = !!state.inputSnapshot;
     const inputs = await getInputs();
     if (cached && !boardOnly && !inputs.errors.length &&
-        ['analyze_enclosure_fit','batch_inspect_pcb','diagnose_pcb_issues','beforeWrite'].includes(name) &&
+        ['analyze_enclosure_fit','propose_pcb_fixes','batch_inspect_pcb','diagnose_pcb_issues','beforeWrite'].includes(name) &&
         !(await inspectEvidence(paths, inputs)).sourceUnchanged)
       throw staleError('分析后输入文件已变化');
     if ((context.expectedSha256 && context.expectedSha256 !== inputs.hashes.candidateSha256) ||
@@ -387,7 +397,7 @@ export function createFitToolRegistry(context) {
       state.holeTargets = [];
       state.scan = null;
       state.board = state.focusTarget = null;
-      state.dfm = state.diagnosis = null;
+      state.dfm = state.diagnosis = state.batchProposalPlan = null;
     }
     if (state.ecoBuilt) {
       state.ecoBuilt = false;
@@ -457,6 +467,13 @@ export function createFitToolRegistry(context) {
   }
 
   const handlers = {
+    async propose_pcb_fixes(args) {
+      const {text,actualHash} = await readPcb();
+      const params = {...args, primitiveIds:args.netName ? [] : expected.selectedIds ?? []};
+      const plan = planDfmFixes(text,params);
+      state.batchProposalPlan = {status:'proposed',sourceSha256:actualHash,...plan};
+      return state.batchProposalPlan;
+    },
     batch_inspect_pcb: profile => diagnoseBoard(profile, true),
     diagnose_pcb_issues: diagnoseBoard,
     calculate_pcb_engineering: ({kind,...args}) => {

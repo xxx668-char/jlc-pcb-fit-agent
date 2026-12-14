@@ -876,3 +876,106 @@ test('UI Dashboard 服务与全部核心场景 API 端到端通过', async (t) =
     assert.ok(Array.isArray(res.reports) && res.reports.length >= 1);
   });
 });
+
+test('批量方案只写确认的隔离版本，重新预检后拒绝旧版本、重复提交及源文件变更', async t => {
+  const root = await mkdtemp(path.join(repoRoot,'tmp','batch-test-'));
+  t.after(() => rm(root,{recursive:true,force:true,maxRetries:3}));
+  const base = await listen(t,createDashboardServer({repairs:createRepairStore(path.join(root,'repairs'))}));
+  const copy = await createProjectCopy(readOnlyFit.oldPath,path.join(root,'board'));
+  const data = {partitionId:null,groupId:'',layerId:1,locked:false,zIndex:4,netName:'VCC',width:8,
+    path:[-96,42,'L',96,42],polyType:'NORMAL'};
+  const original = (await readFile(copy.pcbPath,'utf8')).trimEnd()+'\n'+
+    '{"type":"POLY","id":"e3","ticket":6}||'+JSON.stringify(data)+'|\n';
+  await writeFile(copy.pcbPath,original);
+  const agent = {newProjectDir:copy.copyDir,provider:'mock',task:'将 VCC 走线加粗到 0.4 mm',allowSketch:true};
+  const ask = async body => (await post(base+'/api/run-agent',{...agent,...body})).json();
+  const command = (op,body) => post(base+'/api/studio/proposal/'+op,body);
+  assert.equal((await ask({task:'只读检查 VCC 线宽'})).batchProposal,null);
+  const initial = await ask();
+  assert.equal(initial.ok,true,initial.error);
+  assert.equal(initial.repair,null);
+  assert.match(initial.assistantMessage,/VCC.*→.*0.40 mm/);
+  assert.ok(initial.trace.some(row=>row.tool==='propose_pcb_fixes' && row.summary.includes('共 1 项')));
+  const {proposalId,revision,items,selectedItemIds} = initial.batchProposal;
+  assert.equal(items[0].supportsWidthEdit,true);
+  const first = {proposalId,revision,selectedItemIds};
+  assert.equal((await command('update',{...first,targetTrackWidthMm:-1})).status,400);
+  assert.equal((await command('commit',{...first,newProjectDir:root})).status,400);
+  assert.equal((await command('commit',{...first,selectedItemIds:['invalid']})).status,400);
+  const update = await (await command('update',{...first,targetTrackWidthMm:0.45})).json();
+  assert.equal(update.batchProposal.revision,revision+1);
+  assert.equal(update.batchProposal.items[0].afterWidthMm,.45);
+  assert.equal((await command('commit',first)).status,409);
+  const second = {...first,revision:revision+1,runLiveDrc:false};
+  const saved = await (await command('commit',second)).json();
+  assert.ok(saved.repairId,JSON.stringify(saved.repair?.gates ?? saved.error));
+  assert.equal(saved.finalStatus,'unknown');
+  assert.equal(saved.repair.committed,true);
+  assert.equal(saved.repair.gates.format.passed,true);
+  assert.equal(saved.repair.patch.kind,'widen-net-tracks');
+  assert.equal(saved.patchReview.hunks.length,1);
+  assert.equal(saved.patchReview.hunks[0].recordId,'e3');
+  assert.ok(saved.patchReview.checks.includes('嘉立创 DRC 待验证'));
+  assert.ok(saved.beforePcbScene && saved.afterPcbScene && saved.diagnosis && saved.dfm);
+  assert.ok(Math.abs(saved.pcbScene.tracks[0].widthMm-.45)<.0001);
+  assert.equal(await readFile(copy.pcbPath,'utf8'),original);
+  assert.equal((await command('commit',second)).status,409);
+  const checked = await (await post(base+'/api/versions/checkout',{repairId:saved.repairId})).json();
+  assert.equal(checked.expectedSha256,saved.repair.afterSha256);
+  assert.equal(checked.newProjectDir,saved.repair.copyDir);
+  const fresh = (await ask()).batchProposal;
+  await writeFile(copy.pcbPath,original+'\n');
+  const stale = {...first,proposalId:fresh.proposalId};
+  for (const op of ['update','commit']) assert.equal((await command(op,stale)).status,409);
+});
+
+test('批量方案支持 STL 板框以及预览定位孔，确认前不执行自动修复', async t => {
+  const root = await mkdtemp(path.join(repoRoot,'tmp','proposal-mech-'));
+  t.after(() => rm(root,{recursive:true,force:true,maxRetries:3}));
+  const base = await listen(t,createDashboardServer({repairs:createRepairStore(path.join(root,'repairs'))}));
+  for (const [kind,extra] of [['patch-outline',{}],['patch-hole',{newProjectDir:readOnlyFit.oldPath,scenarioId:'pro-datum-hole-repair'}]]) {
+    const preview = await (await post(base+'/api/run-agent',{...readOnlyFit,...extra,task:'请生成修改方案'})).json();
+    assert.equal(preview.repair,null);
+    assert.ok(preview.batchProposal,preview.error);
+    const {proposalId,revision,items,selectedItemIds} = preview.batchProposal;
+    assert.equal(items[0].kind,kind);
+    const saved = await (await post(base+'/api/studio/proposal/commit',{proposalId,revision,selectedItemIds,runLiveDrc:false})).json();
+    assert.ok(saved.repairId,saved.error ?? saved.repair?.reason);
+    assert.equal(saved.afterAnalysis.result.status,'pass');
+    assert.equal(saved.patchReview.items[0].kind,kind);
+  }
+});
+
+test('意图解析支持电源网、选区、mil 和明确的只读边界', async () => {
+  const {parseBatchIntent,createProposalStore} = await import('../src/proposals.js');
+  assert.equal(parseBatchIntent('只看 VCC 线宽'),null);
+  assert.equal(parseBatchIntent('不要修改，只生成修复方案').includeDfm,true);
+  assert.equal(parseBatchIntent('将 +5V 加粗到 16 mil').targetTrackWidthMm,.4064);
+  assert.equal(parseBatchIntent('将 +5V 加粗到 16 mil').netName,'+5V');
+  assert.equal(parseBatchIntent('拓宽3V3').targetTrackWidthMm,.4);
+  assert.equal(parseBatchIntent('加粗选中的走线',{selectedIds:['p'],pcbScene:{pads:[{id:'p',netName:'GND'}]}}).netName,'GND');
+  const store=createProposalStore({ttlMs:0});
+  const p=store.issue({paths:{newProjectDir:pro,newPcbMember:'pcb/a.epcb2'},hashes:{candidateSha256:'a'.repeat(64)},plan:{items:[]}});
+  assert.throws(()=>store.validate({proposalId:p.proposalId,revision:p.revision},false),{status:409});
+});
+
+test('批量确认串联加粗与板框修复，保存最终副本并保留两段门禁证据',async t => {
+  const root=await mkdtemp(path.join(repoRoot,'tmp','mixed-fix-'));
+  t.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
+  const repairs=path.join(root,'repairs');
+  const base=await listen(t,createDashboardServer({repairs:createRepairStore(repairs)}));
+  const source={...readOnlyFit,scenarioId:'pro-datum-rounded-repair',task:'生成修改方案，VCC_SAFE 走线加粗到 0.4 mm'};
+  const proposed=await (await post(base+'/api/run-agent',source)).json();
+  assert.ok(proposed.batchProposal,proposed.error);
+  const {proposalId,revision,selectedItemIds}=proposed.batchProposal;
+  assert.deepEqual(selectedItemIds,['track:VCC_SAFE','outline']);
+  const saved=await (await post(base+'/api/studio/proposal/commit',{proposalId,revision,selectedItemIds,runLiveDrc:false})).json();
+  assert.ok(saved.repairId,saved.error ?? saved.repair?.reason);
+  assert.equal(saved.patchReview.items.length,2);
+  assert.equal(saved.repair.stages[1].beforeSha256,saved.repair.stages[0].afterSha256);
+  assert.equal(saved.repair.beforeSha256,proposed.batchProposal.sourceSha256);
+  assert.equal(saved.afterAnalysis.result.status,'pass');
+  assert.equal(saved.repair.patch.changedLines.length,2);
+  assert.equal(saved.afterPcbScene.tracks[0].widthMm,.4);
+  assert.deepEqual(await readdir(repairs),[saved.repairId]);
+});

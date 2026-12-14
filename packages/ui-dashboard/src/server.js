@@ -11,6 +11,8 @@ import { native3d } from './native-3d.js';
 import {stepMesh} from './step.js';
 import {planCopper} from '../../core-geometry/src/route-plans.js';
 import {pendingEdits} from './electrical.js';
+import {createProposalStore, parseBatchIntent, proposalMessage, readOnlyTask} from './proposals.js';
+import {issueBatch, runProposal} from './proposal-run.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -390,7 +392,7 @@ function repairAnswer(repair, fit) {
   return notes.join('');
 }
 
-function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1', edit, readOnly = false) {
+function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v1', edit, readOnly = false, batch = null) {
   let turn = 0;
   let analyzed = null;
   let inspected = null;
@@ -442,6 +444,15 @@ function createAdaptivePolicyMockClient(modelName = 'deterministic-policy-mock-v
         if (name === 'build_eco_checklist') ecoBuilt = true;
       }
 
+      if (batch) {
+        if (!analyzed && tools.some(t => t.function.name === 'analyze_enclosure_fit')) return makeToolCall('analyze_enclosure_fit');
+        if (!inspected) return makeToolCall('batch_inspect_pcb');
+        if (!messages.some(m => m.tool_calls?.some(c => c.function.name === 'propose_pcb_fixes'))) {
+          const {netName,targetTrackWidthMm,includeDfm} = batch;
+          return makeToolCall('propose_pcb_fixes',JSON.parse(JSON.stringify({netName,targetTrackWidthMm,includeDfm})));
+        }
+        return mockAnswer('已整理预检结果，等待确认。');
+      }
       const check = /查找|问题|错|诊断|检查|dfm|巡检|排查|检测/i.test(text);
       if (!tools.some(t => t.function.name === 'analyze_enclosure_fit')) {
         const bare = /^只读(?:打开|查看\s*(?:当前\s*)?(?:PCB|选区|器件))[。！!]?$/i.test(text.trim());
@@ -1175,6 +1186,7 @@ export function createDashboardServer({
   openClient = createEdaCliClient, quietDelivery=false,
 } = {}) {
   const electrical = pendingEdits();
+  const proposals = createProposalStore();
   const quietSessions = quietDelivery ? new Set() : null;
   return http.createServer(async (req, res) => {
     try {
@@ -1290,6 +1302,7 @@ export function createDashboardServer({
       if (req.method === 'POST' && url.pathname === '/api/run-scenario') {
         const body = await readRequestBody(req);
         const data = await runScenario(body.scenarioId, repairs);
+        if (data.repair?.committed) data.patchReview = data.repair.patchReview;
         return sendJson(res, 200, data);
       }
 
@@ -1339,6 +1352,18 @@ export function createDashboardServer({
       if (req.method === 'POST' && url.pathname === '/api/studio/bind') {
         return sendJson(res, 200, { ok: true, binding: await bind(await readRequestBody(req)) });
       }
+      if (req.method === 'POST' && ['/api/studio/proposal/update','/api/studio/proposal/commit'].includes(url.pathname)) {
+        const input = await readRequestBody(req,65536);
+        const workDir = await tempRun('proposal-');
+        const controller = new AbortController();
+        res.once('close',() => { if (!res.writableEnded) controller.abort(); });
+        try {
+          const result = await runProposal(input,{commit:url.pathname.endsWith('/commit'),store:proposals,bind,repairs,
+            workDir,signal:controller.signal,loadScene:loadPcbSceneFromSource,buildEco:buildEcoFromResult,
+            makeClient:live => live ? createEdaCliClient({tempDir:workDir,isolatedProjectRoot:workDir}) : scenarioFormatClient(workDir)});
+          return sendJson(res,200,result);
+        } finally { await rm(workDir,{recursive:true,force:true,maxRetries:4}); }
+      }
       if(req.method==='POST' && url.pathname==='/api/studio/commit'){
         const input=await readRequestBody(req);
         if(Object.keys(input).join(',')!=='proposalId'||typeof input.proposalId!=='string')return sendJson(res,400,{ok:false,error:'仅接受建议编号'});
@@ -1371,8 +1396,11 @@ export function createDashboardServer({
         }
         const edit = body.gesture ? gestureRequest(body.gesture) : explicitEdit(body.task ?? '');
         const special=['pair','fill'].includes(body.copperMode)&&body.allowSketch&&!body.gesture;
-        const allowSketch = special|| !body.gesture && !!body.allowSketch && (/布局|布线|走线|连线|草图|摆放|layout|routing/i.test(body.task)||!!componentRequest(body.task??'',[]));
-        const readOnly = !!body.readOnly || allowSketch;
+        const mechanical = /定位孔|安装孔|移孔|内缩|裁切|调整板框/.test(body.task);
+        const explicitBatch = /生成.*方案|槽孔|加粗|线宽|制造错误|修改方案|修复方案|改板方案|dfm/i.test(body.task);
+        const batch = !edit && !special && (!mechanical || explicitBatch) ? parseBatchIntent(body.task) : null;
+        const allowSketch = special || !batch && !body.gesture && !!body.allowSketch && (/布局|布线|走线|连线|草图|摆放|layout|routing/i.test(body.task)||!!componentRequest(body.task??'',[]));
+        const readOnly = !!body.readOnly || allowSketch || !!batch || readOnlyTask(body.task);
         const {
           task,
           oldPath,
@@ -1423,7 +1451,7 @@ export function createDashboardServer({
           }
           const llmClient =
             provider === 'mock'
-              ? createAdaptivePolicyMockClient(body.gesture ? 'canvas' : model || 'deterministic-policy-mock-v1', edit, readOnly)
+              ? createAdaptivePolicyMockClient(body.gesture ? 'canvas' : model || 'deterministic-policy-mock-v1', edit, readOnly, batch)
               : modelClient({ provider, model, baseUrl, apiKey });
 
           const edaClient = !stlPath ? undefined : runLiveDrc || edit || provider !== 'mock'
@@ -1474,6 +1502,11 @@ export function createDashboardServer({
                 : null
             : null;
 
+          const batchProposal = batch && run.sourceUnchanged && !run.repairResult && !run.modelError
+            ? await issueBatch(proposals,run,body,{
+              oldPath,newProjectDir:path.resolve(newProjectDir),newPcbMember:run.ledger.inputs.newPcbMember,
+              stlPath,rulesPath:effectiveRulesPath,rulesJson:customRules,
+            },importedProject,newProjectDir === project ? null : project) : null;
           const selectedMode=special?body.copperMode:null;
           const plans=allowSketch&&newProjectDir===project&&(run.sketch||special)
             ?planCopper(await readCandidateEpcb2Text(newProjectDir,run.ledger.inputs.newPcbMember),{
@@ -1490,7 +1523,10 @@ export function createDashboardServer({
             guidance:plans?.reason?lookup(plans.reason).slice(0,2):run.guidance,
             variants,sketch:variants[0]?.sketch??run.sketch,planReason:plans?.reason,planAttempts:plans?.tried,
             proposalId:variants[0]?.proposalId??null,
-            assistantMessage: special?(plans?.reason||'已用所选焊盘计算候选方案，请确认网络和尺寸。'):run.assistantMessage,
+            batchProposal,
+            patchReview:run.repairResult?.patchReview ?? null,
+            assistantMessage: batchProposal ? proposalMessage(batchProposal) :
+              special?(plans?.reason||'已用所选焊盘计算候选方案，请确认网络和尺寸。'):run.assistantMessage,
             modelError: run.modelError, modelErrorCode: run.modelErrorCode,
             boardInspection: run.boardInspection,
             dfm: run.dfm ?? null, diagnosis: run.diagnosis ?? null,

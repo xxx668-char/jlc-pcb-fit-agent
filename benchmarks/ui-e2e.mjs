@@ -251,6 +251,38 @@ test('headless dashboard and packaged panel', { timeout: 180000 }, async t => {
     hold = false;
   });
 
+  await t.test('selection pill, batch proposal commit, patch review dialog and chat rollback', async () => {
+    await click('#btnModelSettings');
+    await page.selectOption('#agentProvider', 'mock');
+    await click('#saveSettings');
+    await scenario('four-layer-inner-block');
+    await page.locator('[data-prim-key^="via:"]').first().click();
+    await page.waitForSelector('#selectionContextChip:visible');
+    assert.match(await page.innerText('#selectionContextText'), /已选：过孔/);
+    await click('#btnClearSelectionChip');
+    await page.waitForSelector('#selectionContextChip', { state: 'hidden' });
+    await page.locator('.prompt-chip', { hasText: '生成改板方案' }).click();
+    await click('#btnRunAgent');
+    await page.waitForSelector('.proposal-box');
+    assert.match(await page.innerText('.proposal-box'), /调整过孔尺寸[\s\S]*0\.1778 \/ 0\.3556 mm/);
+    await page.locator('.proposal-drc-check input').uncheck();
+    await page.locator('.proposal-footer button', { hasText: '确认改板并生成副本' }).click();
+    await page.waitForSelector('#revisions');
+    await page.waitForFunction(() => document.querySelector('#revisions')?.value === '1');
+    const latestCard = page.locator('.assistant-result').last();
+    await latestCard.getByText('Δ 审阅改动明细').click();
+    await page.waitForSelector('#patchReviewDialog[open]');
+    assert.match(await page.innerText('#patchReviewDialog'), /只改隔离副本/);
+    await page.locator('#patchReviewDialog [data-pr-tab="diff"]').click();
+    assert.match(await page.innerText('#patchReviewDialog'), /第 \d+ 行/);
+    await click('#closePatchReview');
+    await latestCard.getByText('↩ 回到这之前').click();
+    await page.waitForFunction(() => document.querySelector('#revisions')?.value === '0');
+    assert.ok((await page.locator('#chatStream .assistant-result').count()) >= 3);
+    await checkLayout(page, 1440, 900, 'proposal');
+    await checkLayout(page, 760, 920, 'proposal');
+  });
+
   await t.test('bundled extension panel renders, fits and supports model settings', async () => {
     const html = await readFile(path.join(repo, 'extension/iframe/index.html'), 'utf8');
     await page.route(url + '/panel-preview', route => route.fulfill({

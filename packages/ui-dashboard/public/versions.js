@@ -34,7 +34,11 @@ export function versions({ state, post, apply, toast }) {
     draw();
   }
   function record(data) {
-    if (!tab || !data.repairId || !data.repair?.committed || !data.sourceUnchanged) return;
+    if (!data.repairId || !data.repair?.committed || !data.sourceUnchanged) return;
+    if (!tab && state.activeContext?.newProjectDir) {
+      start({ ...data, repair: null, afterAnalysis: null, afterPcbScene: null, pcbScene: data.beforePcbScene });
+    }
+    if (!tab) return;
     const repair = data.repair;
     const ctx = {
       ...state.activeContext,
@@ -45,15 +49,23 @@ export function versions({ state, post, apply, toast }) {
       newPcbMember: repair.copyPcbPath.slice(repair.copyDir.length + 1).replaceAll('\\', '/'),
     };
     const label =
-      { track: '布线', move: '移件', pair: '等长线对', fill: '实心铜区' }[repair.patch?.kind] ??
-      (repair.patch?.holeId ? '移孔' : '板框');
+      {
+        track: '布线',
+        move: '移件',
+        pair: '等长线对',
+        fill: '实心铜区',
+        'widen-npth-slots': '槽孔修复',
+        'widen-net-tracks': '走线加粗',
+        'resize-vias': '过孔放大',
+        'dfm-batch': '批量修复',
+      }[repair.patch?.kind] ?? (repair.patch?.holeId ? '移孔' : '板框');
     tab.entries.splice(tab.index + 1, Infinity, { ctx, data, id: data.repairId, label });
     tab.index++;
     state.activeContext = ctx;
     $('ctxSummary').textContent = tab.title + ' · V' + tab.index + ' · 新修改将基于此副本';
     draw();
   }
-  async function restore(next, i) {
+  async function restore(next, i, { keepChat = true } = {}) {
     if (switching || $('btnRunAgent').disabled) return draw();
     const v = next.entries[i];
     if (!v) return;
@@ -74,10 +86,16 @@ export function versions({ state, post, apply, toast }) {
       tab.index = i;
       state.activeContext = ctx;
       state.activeScenarioId = null;
-      $('ctxSummary').textContent = tab.title + ' · ' + (i ? 'V' + i : '原始输入');
+      const versionLabel = i ? 'V' + i + ' · ' + v.label : '原始输入';
+      $('ctxSummary').textContent = tab.title + ' · ' + versionLabel;
       $('scenarioSelect').value = '';
-      $('chatStream').replaceChildren();
-      apply(v.data, '已切换版本', true);
+      if (!keepChat) $('chatStream').replaceChildren();
+      apply(
+        v.data,
+        keepChat ? `↩ 已切回「${versionLabel}」` : '已切换版本',
+        { restoring: true, keepChat },
+      );
+      toast(`已切回 ${versionLabel}，后续修改将基于此版本`);
     } catch (e) {
       toast(e.message);
     } finally {
@@ -92,7 +110,7 @@ export function versions({ state, post, apply, toast }) {
     if (tabs.length > 1) {
       const prev = tab;
       const next = tabs.find((t) => t !== tab);
-      restore(next, next.index).then(() => {
+      restore(next, next.index, { keepChat: false }).then(() => {
         if (tab === next) {
           tabs.splice(tabs.indexOf(prev), 1);
           draw();
@@ -103,6 +121,17 @@ export function versions({ state, post, apply, toast }) {
   return {
     start,
     record,
+    canRollback(repairId) {
+      if (!tab || !repairId) return false;
+      const idx = tab.entries.findIndex((e) => e.id === repairId);
+      return idx > 0;
+    },
+    rollbackBefore(repairId) {
+      if (!tab || !repairId) return Promise.resolve();
+      const idx = tab.entries.findIndex((e) => e.id === repairId);
+      if (idx > 0) return restore(tab, idx - 1, { keepChat: true });
+      return Promise.resolve();
+    },
     hide() {
       tab = null;
       draw();

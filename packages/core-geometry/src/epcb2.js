@@ -78,7 +78,22 @@ export function replaceRecordArrayField(lines, record, fieldName, jsonArrayText)
   lines[index] = lines[index].slice(0, start + from) + jsonArrayText + lines[index].slice(start + to);
 }
 
-// Replace only the requested top-level value tokens. Array edits preserve path opcodes and spacing.
+// Replace only requested value tokens. Nested dimension edits preserve unrelated payload bytes.
+function objectEdit(tokens, i, data, changes) {
+  const start = tokens[i].index;
+  let depth = 0;
+  for (let j=i; j<tokens.length; j++) {
+    if (tokens[j][0] === '{') depth++;
+    if (tokens[j][0] === '}' && --depth === 0) {
+      const value = tokens[j].input.slice(start,tokens[j].index+1);
+      const lines = [value];
+      updateRecord(lines,{index:0,start:0,end:value.length,payload:value,data},changes);
+      return [{0:value,index:start},lines[0]];
+    }
+  }
+  throw Error('嵌套尺寸字段无效');
+}
+
 export function updateRecord(lines, record, changes) {
   const { index, start, end, payload } = record;
   const tokens = [...payload.matchAll(jsonTokens)];
@@ -98,6 +113,11 @@ export function updateRecord(lines, record, changes) {
             if (!original || typeof record.data[field][slot] !== 'number') throw new Error(`${field} 不是白名单坐标`);
             edits.push([original, replacement]);
           }
+        } else if (change && typeof change === 'object' && value[0] === '{' && ['hole','defaultPad'].includes(field)) {
+          if (Object.keys(change).some(k => !['width','height'].includes(k) || !Number.isFinite(change[k]))) {
+            throw Error('仅允许调整焊盘或钻孔宽高');
+          }
+          edits.push(objectEdit(tokens,i+2,record.data[field],change));
         } else {
           if (typeof record.data[field] !== 'number') throw new Error(`${field} 不是白名单坐标`);
           edits.push([value, change]);

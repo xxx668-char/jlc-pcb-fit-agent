@@ -1,5 +1,6 @@
 export * from './geometry.js';
 export * from './jlc-dfm.js';
+export { planDfmFixes, applyDfmFixes, buildLineHunks } from './dfm-repair.js';
 export * from './inputs.js';
 export * from './acceptance.js';
 export * from './report.js';

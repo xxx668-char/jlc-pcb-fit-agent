@@ -72,7 +72,7 @@ export const supplierCode = attrs => ['Supplier Part', 'Supplier Part Number', '
 
 const factory = new GeometryFactory();
 const below = (value, limit) => value < limit - 1e-7;
-function padShape(p) {
+export function padShape(p) {
   const w = p.widthMm / 2, h = p.heightMm / 2;
   if (p.shape === 'ELLIPSE' && w === h) return { core: jstsPoint(p.xy), radius: w };
   // Conservative oriented rectangle for oblong/custom pads.

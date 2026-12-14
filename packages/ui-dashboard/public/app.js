@@ -996,6 +996,23 @@ function renderEcoList() {
 function renderSelectedProps() {
   const box = $('propInspector');
   const p = state.selectedPrim;
+  const chip = $('selectionContextChip');
+  if (chip) {
+    if (p) {
+      const kindLabel = ({ pad: '焊盘', track: '走线', via: '过孔', component: '器件', region: '铜区' })[p.kind] || '图元';
+      const detail = [
+        kindLabel,
+        p.pinName || p.designator || p.id,
+        p.netName ? `网络 ${p.netName}` : '',
+        p.widthMm != null && p.heightMm == null ? `${p.widthMm} mm` : '',
+      ].filter(Boolean).join(' · ');
+      $('selectionContextText').textContent = '🎯 已选：' + detail;
+      chip.classList.remove('hidden');
+    } else {
+      chip.classList.add('hidden');
+      $('selectionContextText').textContent = '';
+    }
+  }
   if (!p) {
     box.innerHTML =
       '<div class="empty-msg">点击画布上的走线、焊盘、过孔或器件，查看属性。</div>';
@@ -1129,6 +1146,17 @@ function appendAgentCard(data, title) {
       if(state.payload!==data)throw Error('画板已切换，未覆盖当前视图');
       applyPayload(result,'副本检查');
     },
+    onBatchUpdate(payload) {
+      return page.track(() => postJson('/api/studio/proposal/update', payload));
+    },
+    async onBatchCommit(payload) {
+      if (state.payload !== data) throw Error('请对当前画板重新生成方案');
+      const result = await page.track(() => postJson('/api/studio/proposal/commit', payload));
+      if (state.payload !== data) throw Error('画板已切换，未覆盖当前视图');
+      applyPayload(result, '批量改板与校验');
+    },
+    canRollbackRevision: (id) => revisionUI.canRollback(id),
+    onRollbackRevision: (id) => revisionUI.rollbackBefore(id),
     onOpen({ sessionId, name }) {
       const select = $('edaSessionSelect');
       select.add(new Option((name || 'PCB') + ' · 修复副本', sessionId));
@@ -1145,7 +1173,8 @@ function appendAgentCard(data, title) {
 }
 
 // Apply payload across entire unified workspace
-function applyPayload(data, title = 'AI 改板助手', restoring=false) {
+function applyPayload(data, title = 'AI 改板助手', opts = false) {
+  const restoring = typeof opts === 'boolean' ? opts : Boolean(opts?.restoring);
   stopReplay();
   if(!restoring)revisionUI.record(data);
   $('diffToggle').disabled=!data.repair?.committed;
@@ -1435,7 +1464,7 @@ const sendMessage = setupComposer({
       }
     };
     const wantsReadOnly = /只读|不要修改|别改|不改|仅检查|只检查|查找问题|只看/i.test(task);
-    const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|repair|inset|trim|move/i.test(task);
+    const wantsEdit = /修复|修补|修好|改板|改一下|自动改|移动|移至|移到|移孔|修孔|归位|内缩|裁切|纠偏|消除干涉|调整板框|加粗|线宽|改宽|拓宽|生成.*方案|修改方案|修复方案|改板方案|槽孔|widen|repair|inset|trim|move/i.test(task);
     try {
       const data = await postJson('/api/run-agent', {
         ...ctx, task, ...(state.confirmed||models.config()), selectedIds:studio.ids(), allowSketch:true,...wireRequest,
@@ -1455,6 +1484,12 @@ const sendMessage = setupComposer({
       throw err;
     } finally { pending.remove(); }
   }),
+});
+$('btnClearSelectionChip')?.addEventListener('click', () => {
+  studio.reset();
+  state.selectedPrim = null;
+  renderSelectedProps();
+  renderCad(false);
 });
 $('kbOpen').onclick=()=>page.track(async()=>{
   const target=$('kbResults'),q=$('kbQuery');

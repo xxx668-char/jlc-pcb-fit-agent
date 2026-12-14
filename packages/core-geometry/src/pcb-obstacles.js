@@ -31,7 +31,7 @@ export function jstsPoint(xy) {
   return factory.createPoint(new Coordinate(...xy));
 }
 
-function coverBuffer(geometry, radius) {
+export function coverBuffer(geometry, radius) {
   // JSTS approximates a round join by chords. Inflate enough to cover the true radius.
   return radius ? BufferOp.bufferOp(geometry, radius / Math.cos(Math.PI / (4 * quadrantSegments)), bufferParameters) : geometry;
 }

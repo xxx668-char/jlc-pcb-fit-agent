@@ -260,6 +260,7 @@ const plain = (text) => String(text ?? '')
   .replaceAll('原子回滚', '恢复修改前的副本').replaceAll('回滚', '恢复原样').replaceAll('涉铜', '铜箔')
   .replaceAll('预检', '修改前检查').replaceAll('PCB_Drc', '嘉立创 DRC');
 function verdict(data) {
+  if (data.batchProposal) return ['neutral', '待确认方案', '请勾选要执行的修改项，确认后只写入隔离副本并执行检查'];
   if (data.sourceUnchanged === false) return ['warn', '文件有变化', '请重新打开工程后复查'];
   if (data.proposalId) return ['neutral','待确认','核对目标后可写入独立副本并执行嘉立创 DRC。'];
   if (data.sketch) return ['neutral', '草图预览', '仅预览，尚未写入工程或进行电气检查。'];
@@ -475,6 +476,110 @@ function append(parent, tag, text, cls = '') {
   return el;
 }
 
+function openPatchReviewDialog(review) {
+  if (!review) return;
+  let dialog = $('patchReviewDialog');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'patchReviewDialog';
+    dialog.setAttribute('aria-labelledby', 'patchReviewTitle');
+    dialog.innerHTML = `
+      <div class="pr-shell">
+        <header class="pr-header">
+          <div class="pr-heading">
+            <span class="pr-mark" aria-hidden="true">Δ</span>
+            <div>
+              <small id="patchReviewSub">隔离副本修改凭证</small>
+              <h2 id="patchReviewTitle">审阅本次改动明细</h2>
+            </div>
+          </div>
+          <div class="pr-header-actions">
+            <div class="pr-zoom" role="group" aria-label="字号调整">
+              <button type="button" class="btn btn-ghost" id="prZoomOut">A−</button>
+              <span id="prZoomVal">100%</span>
+              <button type="button" class="btn btn-ghost" id="prZoomIn">A+</button>
+            </div>
+            <button type="button" class="btn btn-ghost" id="closePatchReview" aria-label="关闭">×</button>
+          </div>
+        </header>
+        <div class="pr-layout">
+          <aside class="pr-side">
+            <div class="pr-side-title">当前文件核验</div>
+            <ul id="prChecks" class="pr-checks"></ul>
+            <div class="pr-side-title">版本摘要</div>
+            <div id="prVersion" class="pr-version-badge"></div>
+          </aside>
+          <section class="pr-main">
+            <div class="pr-toolbar">
+              <div class="pr-tabs" role="tablist">
+                <button type="button" class="pr-tab active" data-pr-tab="preview">直观对比</button>
+                <button type="button" class="pr-tab" data-pr-tab="diff">逐行图元证据</button>
+              </div>
+              <span id="prCount" class="pr-count"></span>
+            </div>
+            <div id="prBody" class="pr-body"></div>
+          </section>
+        </div>
+      </div>`;
+    document.body.append(dialog);
+    $('closePatchReview').onclick = () => dialog.close();
+    dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  }
+  let activeTab = 'preview';
+  let scale = 100;
+  const checksEl = $('prChecks');
+  checksEl.replaceChildren(...(review.checks ?? []).map((txt) => {
+    const li = document.createElement('li');
+    li.textContent = '✓ ' + cleanStepText(txt);
+    return li;
+  }));
+  $('prVersion').textContent = cleanStepText(review.versionLabel || '副本修改完成');
+  $('prCount').textContent = `共 ${(review.items ?? []).length} 项 · ${review.changedLineCount ?? (review.hunks ?? []).length} 处行变动`;
+  const syncZoom = () => {
+    $('prZoomVal').textContent = scale + '%';
+    $('prBody').style.fontSize = Math.round(12 * scale / 100) + 'px';
+  };
+  $('prZoomOut').onclick = () => { scale = Math.max(85, scale - 10); syncZoom(); };
+  $('prZoomIn').onclick = () => { scale = Math.min(140, scale + 10); syncZoom(); };
+  function renderBody() {
+    const body = $('prBody');
+    body.replaceChildren();
+    dialog.querySelectorAll('.pr-tab').forEach((b) => b.classList.toggle('active', b.dataset.prTab === activeTab));
+    if (activeTab === 'preview') {
+      const items = review.items ?? [];
+      if (!items.length) { append(body, 'div', '暂无条目摘要，请切换到「逐行图元证据」查看。', 'pr-empty'); return; }
+      for (const item of items) {
+        const card = append(body, 'div', '', 'pr-item-card');
+        const head = append(card, 'div', '', 'pr-item-head');
+        append(head, 'strong', cleanStepText(item.title || item.kind || '修改项'));
+        if (item.meta) append(head, 'span', cleanStepText(item.meta), 'pr-item-meta');
+        const row = append(card, 'div', '', 'pr-compare');
+        const oldBox = append(row, 'div', '', 'pr-old');
+        append(oldBox, 'span', '原来', 'pr-tag');
+        append(oldBox, 'span', cleanStepText(item.beforeText || '—'));
+        const newBox = append(row, 'div', '', 'pr-new');
+        append(newBox, 'span', '改成', 'pr-tag');
+        append(newBox, 'span', cleanStepText(item.afterText || '—'));
+      }
+      return;
+    }
+    const hunks = review.hunks ?? [];
+    if (!hunks.length) { append(body, 'div', '没有可展示的逐行差异。', 'pr-empty'); return; }
+    for (const h of hunks) {
+      const sec = append(body, 'div', '', 'pr-hunk');
+      append(sec, 'div', `第 ${h.lineNo} 行 · ${h.recordType || 'RECORD'} ${h.recordId || ''}`.trim(), 'pr-hunk-head');
+      if (h.before != null) append(sec, 'pre', '− ' + h.before, 'pr-diff-line pr-diff-old');
+      if (h.after != null) append(sec, 'pre', '+ ' + h.after, 'pr-diff-line pr-diff-new');
+    }
+  }
+  dialog.querySelectorAll('.pr-tab').forEach((btn) => {
+    btn.onclick = () => { activeTab = btn.dataset.prTab; renderBody(); };
+  });
+  syncZoom();
+  renderBody();
+  dialog.showModal();
+}
+
 function errorCard(error, { title = '操作未完成' } = {}) {
   const card = document.createElement('article');
   card.className = 'assistant-result error-card';
@@ -500,7 +605,7 @@ function errorCard(error, { title = '操作未完成' } = {}) {
   return card;
 }
 
-function resultCard(data, { title, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange }) {
+function resultCard(data, { title, base = '', post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant, onBatchUpdate, onBatchCommit, onRollbackRevision, canRollbackRevision, onFocusIssue, onToggleStage, onToggleDiff, onReplayChange }) {
   const card = document.createElement('article');
   card.className = 'assistant-result';
   const [tone, status, note] = verdict(data);
@@ -569,6 +674,101 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
       btn.disabled = true;
       try { await handler(); } catch (error) { toast(error.message); } finally { btn.disabled = false; }
     };
+  }
+  if (data.batchProposal) {
+    const bp = data.batchProposal;
+    const pbox = append(card, 'div', '', 'proposal-box');
+    const phead = append(pbox, 'div', '', 'proposal-head');
+    append(phead, 'span', `📋 待确认改板方案（共 ${(bp.items ?? []).length} 项）`, 'proposal-title');
+    append(phead, 'span', `v${bp.revision ?? 1}`, 'proposal-rev');
+    const selectedIds = new Set(bp.selectedItemIds ?? (bp.items ?? []).filter((x) => x.safe && x.checked).map((x) => x.id));
+    let nextWidthMm = bp.targetTrackWidthMm;
+    const checkInputs = [];
+    for (const item of bp.items ?? []) {
+      const row = append(pbox, 'div', '', 'proposal-item' + (item.safe ? '' : ' is-blocked'));
+      const top = append(row, 'label', '', 'proposal-item-top');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(item.safe && selectedIds.has(item.id));
+      cb.disabled = !item.safe;
+      cb.dataset.itemId = item.id;
+      cb.onchange = () => {
+        if (cb.checked) selectedIds.add(item.id);
+        else selectedIds.delete(item.id);
+      };
+      top.append(cb);
+      checkInputs.push(cb);
+      append(top, 'span', cleanStepText(item.title), 'proposal-item-title');
+      if (item.meta) append(top, 'span', cleanStepText(item.meta), 'proposal-item-meta');
+      append(row, 'div', `${cleanStepText(item.beforeText)} → ${cleanStepText(item.afterText)}`, 'proposal-delta');
+      if (!item.safe && item.reason) {
+        append(row, 'div', '已拦截：' + cleanStepText(item.reason), 'proposal-warn');
+      } else {
+        for (const w of item.warnings ?? []) append(row, 'div', '注意：' + cleanStepText(w), 'proposal-note');
+      }
+      if (item.supportsWidthEdit && onBatchUpdate) {
+        const tune = append(row, 'div', '', 'proposal-tune');
+        append(tune, 'span', '目标线宽 (mm)');
+        const wi = document.createElement('input');
+        wi.type = 'number';
+        wi.min = '0.13';
+        wi.max = '5';
+        wi.step = '0.01';
+        wi.value = String(nextWidthMm ?? 0.4);
+        wi.onchange = () => { const v = wi.valueAsNumber; if (v > 0) nextWidthMm = v; };
+        const recheckBtn = append(tune, 'button', '重新预检', 'btn btn-ghost');
+        recheckBtn.type = 'button';
+        recheckBtn.onclick = async () => {
+          recheckBtn.disabled = true;
+          try {
+            const v = wi.valueAsNumber;
+            const res = await onBatchUpdate({
+              proposalId: bp.proposalId,
+              revision: bp.revision,
+              targetTrackWidthMm: Number.isFinite(v) && v > 0 ? v : nextWidthMm,
+              selectedItemIds: [...selectedIds],
+            });
+            if (res?.batchProposal) {
+              const replacement = resultCard({ ...data, batchProposal: res.batchProposal }, {
+                title, base, post, toast, locate, saveOutputFile, onOpen, onCommit, onVariant,
+                onBatchUpdate, onBatchCommit, onRollbackRevision, canRollbackRevision,
+                onFocusIssue, onToggleStage, onToggleDiff, onReplayChange,
+              });
+              card.replaceWith(replacement);
+            }
+          } catch (error) { toast(error.message); }
+          finally { recheckBtn.disabled = false; }
+        };
+        tune.insertBefore(wi, recheckBtn);
+      }
+    }
+    if ((bp.items ?? []).some((i) => i.safe) && onBatchCommit) {
+      const pfoot = append(pbox, 'div', '', 'proposal-footer');
+      const drcLbl = append(pfoot, 'label', '', 'proposal-drc-check');
+      const drcCb = document.createElement('input');
+      drcCb.type = 'checkbox';
+      drcCb.checked = true;
+      drcLbl.prepend(drcCb, document.createTextNode('提交时检查嘉立创 DRC'));
+      const commitBtn = append(pfoot, 'button', '✓ 确认改板并生成副本', 'btn btn-primary');
+      commitBtn.type = 'button';
+      commitBtn.onclick = async () => {
+        const ids = checkInputs.filter((c) => c.checked).map((c) => c.dataset.itemId);
+        if (!ids.length) return toast('请至少勾选一项可执行的修改');
+        commitBtn.disabled = true;
+        const noteEl = append(pbox, 'div', '正在隔离副本上写入并执行格式与 DRC 检查…', 'safety-note');
+        try {
+          await onBatchCommit({
+            proposalId: bp.proposalId,
+            revision: bp.revision,
+            selectedItemIds: ids,
+            sourceSha256: bp.sourceSha256,
+            runLiveDrc: drcCb.checked,
+          });
+          pfoot.replaceChildren(append(document.createElement('span'), 'span', '已提交执行', 'proposal-note'));
+        } catch (error) { toast(error.message); commitBtn.disabled = false; }
+        finally { noteEl.remove(); }
+      };
+    }
   }
   for(const suggestion of data.guidance??[]){
     const row=append(card,'details','');
@@ -679,6 +879,12 @@ function resultCard(data, { title, base = '', post, toast, locate, saveOutputFil
     });
   }
   const hasChange = (data.afterPcbScene || data.afterAnalysis) && !data.repair?.rolledBack;
+  if (data.patchReview) {
+    button('Δ 审阅改动明细', () => openPatchReviewDialog(data.patchReview));
+  }
+  if (data.repairId && data.repair?.committed && canRollbackRevision?.(data.repairId) && onRollbackRevision) {
+    button('↩ 回到这之前', () => onRollbackRevision(data.repairId));
+  }
   if (hasChange && (onToggleStage || onToggleDiff || onReplayChange)) {
     if (onToggleStage) button('🔀 对比改前/改后', () => onToggleStage(data));
     if (onToggleDiff) button('✨ 高亮更改差异', () => onToggleDiff(data));

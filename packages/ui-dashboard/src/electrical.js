@@ -119,6 +119,7 @@ export function pendingEdits() {
       mode: 'agent',
       sourceUnchanged: true,
       repairId,
+      patchReview:repair.patchReview ?? null,
       repair,
       finalStatus: repair.status,
       beforePcbScene,

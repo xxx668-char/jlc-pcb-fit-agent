@@ -46,7 +46,8 @@ test('OpenAI-compatible chat posts tools and preserves tool arguments, usage and
   };
   const messages = [{ role: 'user', content: 'inspect' }];
   const tools = createFitToolRegistry(inputs()).listSchemas();
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 14);
+  assert.ok(tools.some(t => t.function.name === 'propose_pcb_fixes'));
   assert.equal(new Set(tools.map((tool) => tool.function.name)).size, tools.length);
   const llm = createLlmClient({
     provider: 'deepseek', model: 'pinned-model', apiKey: 'mock-token', baseUrl: 'https://example.test/compatible/v1/',
@@ -676,4 +677,27 @@ test('a page switch during baseline DRC blocks the pending patch before byte rep
   assert.equal(run.repairResult.committed, false);
   assert.equal(run.repairResult.rolledBack, false);
   assert.equal(run.repairResult.beforeSha256, sha256(await readFile(run.repairResult.copyPcbPath)));
+});
+
+test('propose_pcb_fixes is read-only, validates its arguments and returns a hash-bound proposal', async t => {
+  const copy = await createProjectCopy(inputs().newProjectDir,path.join(await temp(t),'input'));
+  const text = (await readFile(copy.pcbPath,'utf8')).trimEnd()+'\n'+
+    '{"type":"LINE","id":"line","ticket":50}||{"netName":"VCC","layerId":1,"width":8,"startX":-90,"startY":44,"endX":90,"endY":44}|\n';
+  await writeFile(copy.pcbPath,text);
+  const request = {newProjectDir:copy.copyDir,task:'VCC 加粗到 0.4 mm',readOnly:true};
+  const registry = createFitToolRegistry(request);
+  const params = registry.listSchemas().find(t=>t.function.name==='propose_pcb_fixes').function.parameters;
+  assert.deepEqual(Object.keys(params.properties),['netName','targetTrackWidthMm','includeDfm']);
+  assert.equal(params.additionalProperties,false);
+  for (const invalid of [{netName:1},{targetTrackWidthMm:0},{includeDfm:'yes'},{selectedItemIds:[]},{runLiveDrc:false}]) {
+    await assert.rejects(registry.execute('propose_pcb_fixes',invalid));
+  }
+  const progress = [];
+  const run = await runFitAgent({...request,onProgress:p=>progress.push(p),llmClient:createMockLlmClient([
+    turn(call('propose_pcb_fixes',{netName:'VCC',targetTrackWidthMm:.4,includeDfm:false})),turn()])});
+  assert.equal(run.repairResult,null);
+  assert.equal(run.batchProposalPlan.sourceSha256,sha256(text));
+  assert.deepEqual(run.batchProposalPlan.items[0].lineIds,['line']);
+  assert.ok(progress.some(p=>p.summary==='整理可勾选改板方案：共 1 项'));
+  assert.equal(await readFile(copy.pcbPath,'utf8'),text);
 });

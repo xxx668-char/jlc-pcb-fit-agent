@@ -36,6 +36,7 @@ function progressSummary(name, result) {
   if (status === 'error') return '检查出错，请核对输入文件和工具返回的原因';
   if (status === 'stale') return '画板或选区已变化，请重新读取';
   if (status === 'rejected') return '未执行：' + (/[\u4e00-\u9fff]/.test(reason) ? reason : '请核对操作条件和目标参数');
+  if (name === 'propose_pcb_fixes') return '整理可勾选改板方案：共 ' + result.items.length + ' 项';
   if (name === 'inspect_pcb_board') {
     const layers = result.layerCount == null ? '层数未知' : result.layerCount + ' 层';
     return `已读取 PCB · ${layers} · ${result.components?.length ?? 0} 个器件 · ${result.nets?.length ?? 0} 个网络`;
@@ -88,6 +89,8 @@ function compactFit(fit) {
 }
 
 function compactResult(name, result) {
+  if (name === 'propose_pcb_fixes' && result.items) return {status:result.status, boardSummary:result.boardSummary,
+    items:result.items.map(({id,title,beforeText,afterText,meta,safe,reason}) => ({id,title,beforeText,afterText,meta,safe,reason}))};
   if (name === 'focus_pcb_target' && result.points) return { ...result, points: preview(result.points) };
   if (name === 'analyze_enclosure_fit' && result.result) {
     const { result: fit, holeRepairTargets } = result;
@@ -343,7 +346,7 @@ export async function runFitAgent(options = {}) {
     ledger.recordTrace({ step, phase: 'reflect', status: 'stale', summary: recovery });
   }
   if (state.stale) {
-    state.focusTarget = state.sketch = null;
+    state.focusTarget = state.sketch = state.batchProposalPlan = null;
     assistantMessage = '';
   }
   const finalStatus = finalStatusFor(state, evidence, ledger.toJSON());
@@ -359,6 +362,7 @@ export async function runFitAgent(options = {}) {
   const run = {
     ...(state.stale ?? {}),
     dfm: state.dfm ?? null, diagnosis: state.diagnosis ?? null,
+    batchProposalPlan: state.batchProposalPlan ?? null, holeRepairTargets: state.holeTargets ?? [],
     guidance:[...guidance.values()],selection, sketch:state.sketch??null, inputHashes:snapshot.hashes, assistantMessage, modelError, modelErrorStatus, modelErrorCode, boardInspection: state.board?.summary ?? null, focusTarget: state.focusTarget ?? null,
     sourceUnchanged: evidence.sourceUnchanged,
     ok: finalStatus !== 'unknown', finalStatus, summary, modelInfo, durationMs: Math.round(performance.now() - start),

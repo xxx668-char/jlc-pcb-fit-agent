@@ -85,9 +85,14 @@
             <button type="button" class="prompt-chip" data-prompt="请为选中的两个同网焊盘布线">AI 布线</button>
             <button type="button" class="prompt-chip" id="moveSelected">移动器件</button>
             <button type="button" class="prompt-chip" data-prompt="请只检查板框、孔位、铜箔间距与焊盘连接，标出问题位置，不要修改。">查找问题</button>
+            <button type="button" class="prompt-chip" data-prompt="请全面检查这块板的制造与装配问题，并生成可勾选的改板方案供我确认。">生成改板方案</button>
             <button type="button" class="prompt-chip" data-prompt="请核对外壳与安装孔，在副本上安全修复，遇到铜箔或连接问题请停止并指出位置。">安全修复</button>
           </div>
-          <textarea id="agentTask" data-testid="agentTask" class="composer-input" rows="3" aria-label="给助手发消息" placeholder="问问这块板，或输入“将右边内缩 0.5 mm”"></textarea>
+          <div id="selectionContextChip" class="selection-context-chip hidden">
+            <span id="selectionContextText"></span>
+            <button type="button" id="btnClearSelectionChip" class="chip-clear-btn" aria-label="清除选区关联">×</button>
+          </div>
+          <textarea id="agentTask" data-testid="agentTask" class="composer-input" rows="3" aria-label="给助手发消息" placeholder="问问这块板，或输入“把 VCC 走线加粗到 0.4 mm”"></textarea>
           <div class="composer-foot">
             <label class="inline-check" title="定向微调始终执行嘉立创 DRC 检查"><input id="agentLiveDrc" type="checkbox" />自动修复时检查 DRC</label>
             <button id="btnStopAgent" type="button" class="btn btn-amber hidden">停止生成</button>

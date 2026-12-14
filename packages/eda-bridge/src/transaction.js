@@ -7,6 +7,7 @@ import { readPatchDocument } from '../../core-geometry/src/epcb2.js';
 import { patchElectrical } from '../../core-geometry/src/electrical.js';
 import { compareDrcSnapshots, compareFormatValidation, runProjectPcbDrc } from './drc.js';
 import { checkRunning, serializedRepair } from './background.js';
+import { reviewExistingPatch } from './patch-review.js';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -76,7 +77,7 @@ export async function createProjectCopy(sourceProjectDir, targetCopyDir, wantedM
   return copy;
 }
 
-async function replaceFile(filename, bytes) {
+export async function replaceFile(filename, bytes) {
   // Stage on the same volume and replace the complete file with a single rename.
   const staging = await mkdtemp(path.join(path.dirname(filename), '.eda-stage-'));
   const staged = path.join(staging, path.basename(filename));
@@ -96,7 +97,7 @@ async function replaceFile(filename, bytes) {
   }
 }
 
-async function restoreFile(filename, beforeBytes, beforeSha256) {
+export async function restoreFile(filename, beforeBytes, beforeSha256) {
   let current;
   try {
     current = await readFile(filename);
@@ -123,7 +124,7 @@ function changedRecordIds(beforeText, afterText) {
   return [...ids];
 }
 
-async function completeValidation(client, filename) {
+export async function completeValidation(client, filename) {
   const report = await client.formatValidate(filename);
   const { summary, problems } = report;
   const total = summary?.error + summary?.warning + summary?.info;
@@ -260,8 +261,10 @@ async function repair({
     const afterSha256 = digest(await readFile(copyPcbPath));
     checkRunning();
     if (afterSha256 !== digest(patchedBytes)) throw new Error('The copied PCB changed during gate verification');
+    if (client.offlineFallback) gates.format.simulated = true;
+    const patchReview = reviewExistingPatch(epcb2Text,patch,gates);
     return {
-      ...output, status: 'repaired', committed: true, rolledBack: false, afterSha256, patch, gates, beforeAnalyze, afterAnalyze,
+      ...output, status: 'repaired', committed: true, rolledBack: false, afterSha256, patch, gates, beforeAnalyze, afterAnalyze, patchReview,
     };
   } catch (error) {
     if (gates[activeGate]?.passed !== false) {
